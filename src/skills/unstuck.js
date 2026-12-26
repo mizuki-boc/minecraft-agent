@@ -25,7 +25,8 @@ function nearLiquid (bot, pos) {
 }
 
 async function wiggle (bot) {
-  const yaw = Math.random() * Math.PI * 2
+  // 進もうとしていた方向（今向いている方向）を少しずらしてジャンプ前進。だめなら別の方向
+  const yaw = bot.entity.yaw + (Math.random() - 0.5) * (Math.PI / 2)
   await bot.look(yaw, 0, true)
   bot.setControlState('forward', true)
   bot.setControlState('jump', true)

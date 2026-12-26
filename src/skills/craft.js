@@ -1,6 +1,6 @@
 // クラフト系スキル
 const { count, findItem, isLog, isPlanks, has, sleep, withTimeout } = require('../util')
-const { gatherLogs, pickupItems } = require('./gather')
+const { gatherLogs, collectDrop } = require('./gather')
 const { placeNearby, digAt, reach } = require('./build')
 const { goNear } = require('./movement')
 
@@ -63,10 +63,14 @@ async function withCraftingTable (bot, fn) {
     return await fn(table)
   } finally {
     if (placedPos) {
+      // 置いた作業台を壊して、落ちた作業台を拾うまで回収する
       try {
         await digAt(bot, placedPos)
-        await pickupItems(bot, 4)
-      } catch (_) {}
+        const ok = await collectDrop(bot, 'crafting_table', placedPos)
+        if (!ok) bot.agent?.log('作業台を拾えませんでした（次に必要なときにまた作ります）', false)
+      } catch (e) {
+        bot.agent?.log(`作業台の回収に失敗: ${e.message}`, false)
+      }
     }
   }
 }

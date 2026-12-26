@@ -141,6 +141,39 @@ async function pickupItems (bot, radius = 8) {
   }
 }
 
+// 落ちているアイテムの中身（名前）。分からなければ null
+function droppedName (e) {
+  try { return e.getDroppedItem?.()?.name || null } catch (_) { return null }
+}
+
+/**
+ * 壊したブロックなどから落ちたアイテムを、手に入るまで拾いに行く。
+ * ブロックを壊した直後はアイテムがまだ出てきていないので、少し待ってから探す。
+ * 溶岩に落ちた・遠くへ転がった、などで拾えなければあきらめる。
+ * @returns 拾えたら true
+ */
+async function collectDrop (bot, itemName, around, timeoutMs = 10000) {
+  const before = count(bot, itemName)
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (count(bot, itemName) > before) return true
+    const drop = bot.nearestEntity(e => {
+      if (e.name !== 'item' || e.position.distanceTo(around) > 6) return false
+      const n = droppedName(e)
+      return n === null || n === itemName
+    })
+    if (!drop) {
+      await sleep(250) // まだ出てきていない
+      continue
+    }
+    try {
+      await goNear(bot, drop.position.floored(), 0, 6000)
+    } catch (_) {}
+    await sleep(300)
+  }
+  return count(bot, itemName) > before
+}
+
 // エンティティを倒すまで攻撃する（狩り用）
 async function killEntity (bot, entity, timeoutMs = 30000) {
   if (bot.agent) await bot.agent.waitUntilSafe()
@@ -213,6 +246,7 @@ async function huntFood (bot, n) {
 }
 
 module.exports = {
+  collectDrop,
   huntFood,
   collectUntil, gatherLogs, mineCobblestone, mineCoal, mineIron,
   pickupItems, killEntity, huntWool, woolColorWithAtLeast

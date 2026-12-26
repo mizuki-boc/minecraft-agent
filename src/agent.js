@@ -76,7 +76,12 @@ class Agent {
     this.lightAnchor = bot.entity.position.clone()
     this.lightAnchorT = Date.now()
     this.lightTimer = setInterval(() => this.checkLight(), 4000)
-    bot.once('end', () => { clearInterval(this.heartbeat); clearInterval(this.watch); clearInterval(this.lightTimer) })
+    // 0.25秒ごとに、段差にぶつかって止まっていないか確認（止まっていればジャンプ）
+    this.stepTimer = setInterval(() => this.stepAssist(), 250)
+    bot.once('end', () => {
+      clearInterval(this.heartbeat); clearInterval(this.watch)
+      clearInterval(this.lightTimer); clearInterval(this.stepTimer)
+    })
 
     await this.loop()
   }
@@ -280,6 +285,39 @@ class Agent {
     }
   }
 
+  // ---- 段差の乗り越え ----
+  // 移動中に壁へぶつかったまま進めず、目の前が「1段の段差」（足元の高さはふさがり、
+  // 頭の上は空いている）ならジャンプする。2段以上の壁なら、スタック検知に任せる
+  stepAssist () {
+    const bot = this.bot
+    if (!this.running || bot.isSleeping || this.recovering || this.jumping) return
+    const moving = bot.pathfinder.isMoving() || bot.getControlState?.('forward') || this.combat.fleeing
+    if (!moving || !bot.entity.onGround) return
+    const v = bot.entity.velocity
+    const speed = Math.hypot(v.x, v.z)
+    if (!bot.entity.isCollidedHorizontally && speed > 0.02) return
+
+    // 向いている方向の1マス先
+    const yaw = bot.entity.yaw
+    const p = bot.entity.position
+    const ahead = p.offset(-Math.sin(yaw) * 0.8, 0, -Math.cos(yaw) * 0.8).floored()
+    const feet = bot.blockAt(ahead)
+    const head = bot.blockAt(ahead.offset(0, 1, 0))
+    const above = bot.blockAt(ahead.offset(0, 2, 0))
+    const overMe = bot.blockAt(p.floored().offset(0, 2, 0))
+    const solid = (b) => b && b.boundingBox === 'block'
+    if (solid(feet) && !solid(head) && !solid(above) && !solid(overMe)) {
+      this.jumping = true
+      bot.setControlState('jump', true)
+      bot.setControlState('forward', true)
+      setTimeout(() => {
+        bot.setControlState('jump', false)
+        if (!bot.pathfinder.isMoving()) bot.setControlState('forward', false)
+        this.jumping = false
+      }, 350)
+    }
+  }
+
   // ---- スタック検知 ----
   checkStuck () {
     if (!this.running || this.recovering) return
@@ -302,7 +340,7 @@ class Agent {
     const moving = bot.pathfinder.isMoving()
     const digging = !!bot.targetDigBlock
     const stuck =
-      (moving && idle > 15000) || // 移動しようとしているのに進まない
+      (moving && idle > 8000) || // 移動しようとしているのに進まない
       (digging && idle > 90000) || // 掘り終わらない
       (!moving && !digging && this.currentStep && idle > 120000) // 何もせず固まっている
     if (stuck) this.handleStuck(idle)

@@ -9,6 +9,9 @@
 // 戦っている途中で体力が減ったら、逃走に切り替える。
 // 拠点が近ければ拠点に逃げ込み、遠ければ敵から離れる方向へ走る。
 // 逃げ道がなく追い詰められたときだけ、素手でも反撃する。
+//
+// クリーパーだけは攻撃される前から見張り、7ブロック以内に近づいたら爆発する前に逃げる。
+// （クリーパーは近づいてから約1.5秒で爆発し、爆発の範囲は数ブロック）
 const EventEmitter = require('events')
 const { goals } = require('mineflayer-pathfinder')
 const { sleep, withTimeout, hasTool } = require('../util')
@@ -128,7 +131,20 @@ class Combat extends EventEmitter {
         this.finish()
       }
     }, 2000)
-    bot.once('end', () => clearInterval(this.watchdog))
+    // クリーパーの見張り（攻撃される前に逃げる）
+    this.creeperWatch = setInterval(() => this.checkCreepers(), 250)
+    bot.once('end', () => { clearInterval(this.watchdog); clearInterval(this.creeperWatch) })
+  }
+
+  checkCreepers () {
+    const bot = this.bot
+    if (!bot.entity || bot.isSleeping || this.fleeing) return // すでに逃げている
+    if (bot.agent?.base?.isInside()) return // 密閉した拠点の中なら外に出ない方が安全
+    const me = bot.entity.position
+    const creeper = bot.nearestEntity(e => e.name === 'creeper' && e.position.distanceTo(me) <= 7)
+    if (!creeper) return
+    const d = creeper.position.distanceTo(me)
+    this.flee(`クリーパーが近づいてきた（${d.toFixed(1)}ブロック）`, creeper, { creeper })
   }
 
   get fleeing () { return this.active && this.mode === 'flee' }
@@ -234,11 +250,12 @@ class Combat extends EventEmitter {
    * 逃走。拠点が近く、出入口を掘れる道具があれば拠点に逃げ込む。
    * そうでなければ、敵から離れる方向へ最大15秒走る。
    */
-  async flee (reason, target = null) {
+  async flee (reason, target = null, { creeper = null } = {}) {
     const bot = this.bot
     const wasActive = this.active
     this.active = true
     this.mode = 'flee'
+    this.fleeingFrom = creeper ? 'creeper' : 'enemy'
     this.startedAt = Date.now()
     if (!wasActive) this.emit('start', target || this.nearestHostile(16) || { name: '敵' }, 'flee')
     bot.agent?.log(`${reason}ので逃げます！`)
@@ -246,6 +263,19 @@ class Combat extends EventEmitter {
     this.stopWork()
 
     try {
+      // クリーパーからは、拠点に入る時間（出入口を掘る間）も惜しいので、とにかく走って離れる
+      if (creeper) {
+        for (let i = 0; i < 32 && creeper.isValid !== false; i++) { // 最大8秒
+          if (!bot.entities[creeper.id]) break // 爆発した or 消えた
+          if (creeper.position.distanceTo(bot.entity.position) > 12) break
+          bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(creeper, 14)), true)
+          await sleep(250)
+        }
+        bot.pathfinder.setGoal(null)
+        bot.agent?.log(bot.entities[creeper.id] ? 'クリーパーから離れました' : 'クリーパーをやり過ごしました')
+        return
+      }
+
       const base = bot.agent?.base
       const nearBase = base?.built && base.origin.distanceTo(bot.entity.position) < 40
       if (nearBase && hasTool(bot, 'pickaxe') && !base.isInside()) {
@@ -277,6 +307,7 @@ class Combat extends EventEmitter {
       bot.pathfinder.setGoal(null)
       if (!this.nearestHostile(12)) bot.agent?.log('逃げ切りました')
     } finally {
+      this.fleeingFrom = null
       if (this.mode === 'flee') this.finish()
     }
   }
