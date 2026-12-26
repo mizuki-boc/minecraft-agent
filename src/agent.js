@@ -469,7 +469,7 @@ class Agent {
         const o = this.base.origin
         this.say(`HP ${Math.round(bot.health)}/20 空腹 ${bot.food}/20 位置 (${p.x},${p.y},${p.z})`)
         this.say(`作業: ${this.currentStep || 'なし'} / 拠点: ${o ? `(${o.x},${o.y},${o.z})` : '未定'}${this.base.built ? ' 完成' : ''}`)
-        this.say(`ベッド:${this.base.hasBed() ? '○' : '×'} チェスト:${this.base.hasChest() ? '○' : '×'} たいまつ:${this.base.hasTorch() ? '○' : '×'} かまど:${this.base.hasFurnace() ? '○' : '×'}`)
+        this.say(`ベッド:${this.base.hasBed() ? '○' : '×'} チェスト:${this.base.hasChest() ? '○' : '×'} たいまつ:${this.base.hasTorch() ? '○' : '×'} かまど:${this.base.hasFurnace() ? '○' : '×'} 作業台:${this.base.hasTable() ? '○' : '×'}`)
         this.say(`ダイヤモンド: 手持ち ${count(bot, 'diamond')} 個 / 累計 ${this.memory.get('diamondsTotal', 0)} 個`)
       } else if (cmd === '!log') {
         // 最近の行動の記録

@@ -77,6 +77,12 @@ function buildPlan (agent) {
       }
     },
     {
+      // 以前のバージョンの狭い拠点（5x5）があれば、チェストの中身を運び出して引っ越す
+      name: '旧拠点から荷物を運び出す',
+      done: () => !base.legacy,
+      run: () => base.evacuateLegacy()
+    },
+    {
       name: '原木を集める',
       done: () => hasTool(bot, 'pickaxe') || count(bot, isLog) + count(bot, isPlanks) / 4 >= 6,
       run: () => gatherLogs(bot, 6)
@@ -121,6 +127,18 @@ function buildPlan (agent) {
           await craftItem(bot, 'chest')
         }
         await base.placeChest()
+      }
+    },
+    {
+      // 作業台を拠点に置いておけば、毎回置いて回収する手間がなくなる
+      name: '作業台を拠点に置く',
+      done: () => base.hasTable(),
+      run: async () => {
+        if (!has(bot, 'crafting_table')) {
+          await ensurePlanks(bot, 4)
+          await craftItem(bot, 'crafting_table')
+        }
+        await base.placeTable()
       }
     },
     {
