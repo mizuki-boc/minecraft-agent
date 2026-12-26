@@ -47,6 +47,28 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
   // 資材は必ず拠点の外で集める（中から壁越しや床下を掘らない）
   if (bot.agent?.base?.isInside()) await bot.agent.base.leave()
 
+  // 集めるものが「足場にも使うブロック」（丸石・土など）の場合、地下から地上へ戻るときに
+  // パス探索が足場として積んで減ってしまう。その分（地上までの高さ＋余裕）を多めに集める
+  const usedForEscape = SCAFFOLD_ITEMS.some(n => typeof itemMatch === 'function' ? itemMatch(n) : itemMatch === n)
+  const startY = Math.floor(bot.entity.position.y)
+  let reserveNoted = 0
+  const climbReserve = () => {
+    if (!usedForEscape) return 0
+    const p = bot.entity.position
+    const base = bot.agent?.base
+    const surface = base?.origin?.y ?? (base?.surfaceY?.(Math.floor(p.x), Math.floor(p.z)) ?? startY - 1) + 1
+    const depth = surface - Math.floor(p.y)
+    return depth > 3 ? depth + 6 : 0
+  }
+  const goal = () => {
+    const reserve = climbReserve()
+    if (reserve > reserveNoted + 4) {
+      bot.agent?.log(`地上に戻るときの足場用に、${label}を ${reserve} 個多めに集めます`, false)
+      reserveNoted = reserve
+    }
+    return targetCount + reserve
+  }
+
   let explored = 0
   let failures = 0
   let visible = []
@@ -55,7 +77,7 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
   const isTarget = (p) => ids.includes(bot.blockAt(p)?.type)
   const key = (p) => `${p.x},${p.y},${p.z}`
 
-  while (count(bot, itemMatch) < targetCount) {
+  while (count(bot, itemMatch) < goal()) {
     if (shouldStop()) return false
 
     // 定期的に周りを見渡し、実際に見えている目標を探す
@@ -86,7 +108,7 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
     }
 
     for (const pos of positions) {
-      if (count(bot, itemMatch) >= targetCount || shouldStop()) break
+      if (count(bot, itemMatch) >= goal() || shouldStop()) break
       if (useVision && Date.now() - lastLook > lookEveryMs) break // 見渡す時間
       const block = bot.blockAt(pos)
       if (!block || !ids.includes(block.type)) continue
@@ -177,6 +199,9 @@ async function collectDrop (bot, itemName, around, timeoutMs = 10000) {
   }
   return count(bot, itemName) > before
 }
+
+// パス探索が足場として積むブロック（agent.js の設定と同じ）
+const SCAFFOLD_ITEMS = ['cobblestone', 'cobbled_deepslate', 'dirt', 'netherrack']
 
 // エンティティを倒すまで攻撃する（狩り用）
 async function killEntity (bot, entity, timeoutMs = 30000) {
