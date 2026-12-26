@@ -11,6 +11,8 @@ module.exports = {
   cobblestoneForBase: Number(process.env.COBBLE_FOR_BASE || 90),
   // 反撃対象を探す半径（スケルトンの矢を考えて広め）
   counterAttackRadius: 16,
+  // 体力がこれ以下になったら戦わずに逃げる（20 = 満タン、8 = ハート4つ）
+  fleeHealth: Number(process.env.FLEE_HEALTH || 8),
   // 空腹度がこれ未満なら食べる
   eatBelowFood: 14,
   // 鉄・ダイヤモンドを探しに行く高さ（ダイヤは -59 付近が多いが、溶岩湖を避けて少し上）

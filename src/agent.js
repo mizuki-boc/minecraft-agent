@@ -28,9 +28,10 @@ class Agent {
     this.lastCombatStart = 0
     this.chatQueue = []
 
-    this.combat.on('start', (target) => {
+    this.combat.on('start', (target, mode) => {
       this.lastCombatStart = Date.now()
-      this.memory.journal?.('combat', `${target.name} に攻撃されて反撃`, bot.entity.position)
+      const action = mode === 'flee' ? '逃走' : '反撃'
+      this.memory.journal?.('combat', `${target.name} に攻撃されて${action}`, bot.entity.position)
     })
     this.setupMovements()
     this.setupChat()
@@ -237,7 +238,9 @@ class Agent {
     await sleep(2000)
     while (this.running) {
       await this.waitUntilSafe()
-      await eatIfHungry(this.bot, this.config.eatBelowFood)
+      // 体力が減っているときは、回復のために早めに食べる（満腹に近いほど回復する）
+      const threshold = this.bot.health < 14 ? 20 : this.config.eatBelowFood
+      await eatIfHungry(this.bot, threshold)
 
       if (isNight(this.bot) && this.base.hasBed()) {
         await this.runStep({ name: '夜になったので拠点に戻って寝る', repeat: true, run: () => this.sleepRoutine() })

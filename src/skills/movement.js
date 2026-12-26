@@ -7,7 +7,8 @@ const { GoalNear, GoalBlock, GoalXZ } = goals
 
 async function runGoal (bot, goal, label, timeoutMs = 90000) {
   // 戦闘中は移動指示を出さない（pvp の追跡ゴールを上書きしてしまうため）
-  if (bot.agent) await bot.agent.waitUntilSafe()
+  // ただし逃走中（拠点へ逃げ込むとき）は待たずに動く
+  if (bot.agent && !bot.agent.combat.fleeing) await bot.agent.waitUntilSafe()
   await withTimeout(
     bot.pathfinder.goto(goal),
     timeoutMs,
