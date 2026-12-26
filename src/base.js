@@ -1,0 +1,278 @@
+// 拠点：5x5x4 の丸石の小屋。内部 3x3 にベッド・チェスト・たいまつを置く。
+//
+//   上から見た図（北が上 = -Z）
+//
+//     z=-3   . . O . .      O: 出入口の外側（ここに立って扉ブロックを掘る）
+//     z=-2   # # D # #      D: 出入口の栓（丸石2段。出入りのたびに掘って塞ぐ）
+//     z=-1   # . H C #      H: 定位置（ボットが立つ場所）  C: チェスト
+//     z= 0   # . B . #      B: ベッド（足側）
+//     z=+1   # T B . #      B: ベッド（頭側）            T: たいまつ
+//     z=+2   # # # # #
+//           x=-2 ... +2
+//
+// 床(y-1)・壁(y..y+2)・屋根(y+3) をすべて丸石で埋める。
+const { Vec3 } = require('vec3')
+const { count, findItem, isBuildBlock, sleep } = require('./util')
+const { goToBlock } = require('./skills/movement')
+const { placeAt, digAt, isAir, isSolid, isLiquid } = require('./skills/build')
+const { mineCobblestone } = require('./skills/gather')
+
+const R = 2 // 外壁までの距離（5x5）
+
+// チェストに入れずに手元に残しておく量
+function keepAmount (name) {
+  if (/_(pickaxe|axe|sword|shovel|hoe)$/.test(name) || name === 'shears') return Infinity
+  if (name === 'crafting_table') return 1
+  if (isBuildBlock(name)) return 24 // 出入口の栓・足場用
+  if (name === 'torch') return 8
+  if (name === 'stick') return 8
+  if (name.endsWith('_planks')) return 8
+  if (name.endsWith('_log')) return 8
+  if (name === 'coal' || name === 'charcoal') return 4
+  if (name.endsWith('_bed') || name === 'chest') return 1
+  return 0
+}
+
+class Base {
+  constructor (bot, memory) {
+    this.bot = bot
+    this.memory = memory
+    const o = memory.get('base')
+    this.origin = o ? new Vec3(o.x, o.y, o.z) : null
+    this.built = memory.get('baseBuilt', false)
+  }
+
+  at (dx, dy, dz) { return this.origin.offset(dx, dy, dz) }
+  get homeSpot () { return this.at(0, 0, -1) }
+  get outsideSpot () { return this.at(0, 0, -3) }
+  get plugCells () { return [this.at(0, 0, -2), this.at(0, 1, -2)] }
+  get bedFoot () { return this.at(0, 0, 0) }
+  get bedHead () { return this.at(0, 0, 1) }
+  get chestPos () { return this.at(1, 0, -1) }
+  get torchPos () { return this.at(-1, 0, 1) }
+
+  // 床・壁・屋根の全セル（建てる順番：床 → 壁を下から → 屋根を外周から）
+  shellCells () {
+    const floor = []
+    const walls = [[], [], []]
+    const roof = []
+    for (let dx = -R; dx <= R; dx++) {
+      for (let dz = -R; dz <= R; dz++) {
+        floor.push(this.at(dx, -1, dz))
+        if (Math.abs(dx) === R || Math.abs(dz) === R) {
+          for (let dy = 0; dy < 3; dy++) walls[dy].push(this.at(dx, dy, dz))
+        }
+        roof.push({ pos: this.at(dx, 3, dz), ring: Math.max(Math.abs(dx), Math.abs(dz)) })
+      }
+    }
+    roof.sort((a, b) => b.ring - a.ring)
+    return [...floor, ...walls.flat(), ...roof.map(r => r.pos)]
+  }
+
+  interiorCells () {
+    const cells = []
+    for (let dy = 2; dy >= 0; dy--) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) cells.push(this.at(dx, dy, dz))
+      }
+    }
+    return cells
+  }
+
+  // 採掘やパス探索で壊してはいけない場所か
+  isProtected (pos) {
+    if (!this.origin) return false
+    const d = pos.minus(this.origin)
+    if (Math.abs(d.x) > R || Math.abs(d.z) > R || d.y < -1 || d.y > 3) return false
+    const shell = d.y === -1 || d.y === 3 || Math.abs(d.x) === R || Math.abs(d.z) === R
+    if (shell) return true
+    return [this.bedFoot, this.bedHead, this.chestPos, this.torchPos].some(p => p.equals(pos))
+  }
+
+  isInside () {
+    if (!this.origin || !this.built) return false
+    const d = this.bot.entity.position.floored().minus(this.origin)
+    return Math.abs(d.x) <= 1 && Math.abs(d.z) <= 1 && d.y >= 0 && d.y <= 1
+  }
+
+  hasBed () { return this.built && this.bot.isABed(this.bot.blockAt(this.bedFoot)) }
+  hasChest () { return this.built && this.bot.blockAt(this.chestPos)?.name === 'chest' }
+  hasTorch () { return this.built && this.bot.blockAt(this.torchPos)?.name === 'torch' }
+
+  // 埋める必要があるセル（空気・草花・葉っぱ）
+  needsPlacing (block) {
+    return !isSolid(block) || block.name.includes('leaves')
+  }
+
+  requiredBlocks () {
+    return this.shellCells().filter(p => this.needsPlacing(this.bot.blockAt(p))).length
+  }
+
+  // 周囲から建てやすい場所（整地・掘削・設置が少ない場所）を選ぶ
+  chooseSite () {
+    const bot = this.bot
+    const me = bot.entity.position.floored()
+    let best = null
+    for (let ox = -12; ox <= 12; ox += 2) {
+      for (let oz = -12; oz <= 12; oz += 2) {
+        for (let oy = -2; oy <= 2; oy++) {
+          const o = me.offset(ox, oy, oz)
+          const cost = this.siteCost(o)
+          if (cost === null) continue
+          const total = cost + Math.sqrt(ox * ox + oz * oz) * 0.1
+          if (!best || total < best.total) best = { o, total }
+        }
+      }
+    }
+    if (!best) throw new Error('拠点を建てられる場所が見つかりません')
+    return best.o
+  }
+
+  siteCost (o) {
+    const b = (dx, dy, dz) => this.bot.blockAt(o.offset(dx, dy, dz))
+    if (!isSolid(b(0, -1, 0))) return null // 中心の足元は地面であること
+    let cost = 0
+    for (let dx = -R; dx <= R; dx++) {
+      for (let dz = -R; dz <= R; dz++) {
+        const floor = b(dx, -1, dz)
+        if (!floor || isLiquid(floor)) return null
+        if (!isSolid(floor)) cost += 1
+        for (let dy = 0; dy <= 3; dy++) {
+          const blk = b(dx, dy, dz)
+          if (!blk || isLiquid(blk)) return null
+          const interior = Math.abs(dx) <= 1 && Math.abs(dz) <= 1 && dy <= 2
+          if (interior) {
+            if (!isAir(blk)) cost += 2
+          } else if (this.needsPlacing(blk)) {
+            cost += isAir(blk) ? 1 : 2
+          }
+        }
+      }
+    }
+    if (!isAir(b(0, 0, -3)) || !isAir(b(0, 1, -3))) cost += 2
+    return cost
+  }
+
+  // ---- 建設 ----
+  async build () {
+    const bot = this.bot
+    if (!this.origin) {
+      this.origin = this.chooseSite()
+      this.memory.set('base', { x: this.origin.x, y: this.origin.y, z: this.origin.z })
+      bot.agent?.log(`拠点の場所を (${this.origin.x}, ${this.origin.y}, ${this.origin.z}) に決めました`)
+    }
+
+    // 建材が足りなければ先に集める
+    const isBuild = (n) => isBuildBlock(n)
+    const need = this.requiredBlocks() + 4
+    if (count(bot, isBuild) < need) {
+      bot.agent?.log(`建材が足りないので丸石を集めます（必要: ${need}）`)
+      await mineCobblestone(bot, need)
+    }
+
+    await goToBlock(bot, this.origin)
+    bot.agent?.log('拠点を建設します')
+
+    // 1) 内部を空ける / 壁・屋根の位置の草や葉を取り除く
+    for (const p of this.interiorCells()) {
+      if (p.equals(this.origin) || p.equals(this.origin.offset(0, 1, 0))) continue
+      if (!isAir(bot.blockAt(p))) await digAt(bot, p)
+    }
+    for (const p of this.shellCells()) {
+      const blk = bot.blockAt(p)
+      if (!isAir(blk) && !isLiquid(blk) && this.needsPlacing(blk)) await digAt(bot, p)
+    }
+
+    // 2) 床 → 壁 → 屋根の順に設置（すべて中心から手が届く）
+    for (const p of this.shellCells()) {
+      if (!this.needsPlacing(bot.blockAt(p))) continue
+      if (!findItem(bot, isBuild)) throw new Error('建材が尽きました')
+      await placeAt(bot, p, isBuild, { allowMove: false })
+    }
+
+    this.built = true
+    this.memory.set('baseBuilt', true)
+    bot.agent?.log('拠点が完成しました！')
+  }
+
+  // ---- 出入り ----
+  async enter () {
+    if (this.isInside()) return
+    const bot = this.bot
+    await goToBlock(bot, this.outsideSpot)
+    for (const p of [...this.plugCells].reverse()) await digAt(bot, p)
+    await goToBlock(bot, this.homeSpot)
+    await this.seal()
+  }
+
+  async leave () {
+    if (!this.isInside()) return
+    const bot = this.bot
+    for (const p of [...this.plugCells].reverse()) await digAt(bot, p)
+    await goToBlock(bot, this.outsideSpot)
+    await this.seal()
+  }
+
+  async seal () {
+    for (const p of this.plugCells) {
+      if (isSolid(this.bot.blockAt(p))) continue
+      if (!findItem(this.bot, isBuildBlock)) {
+        this.bot.agent?.log('出入口を塞ぐ丸石がありません！', false)
+        return
+      }
+      await placeAt(this.bot, p, isBuildBlock, { allowMove: false })
+    }
+  }
+
+  // ---- 家具 ----
+  async placeFurniture (itemMatch, pos) {
+    await this.enter()
+    await goToBlock(this.bot, this.homeSpot)
+    await placeAt(this.bot, pos, itemMatch, { allowMove: false })
+  }
+
+  async placeBed () {
+    const bed = findItem(this.bot, n => n.endsWith('_bed'))
+    if (!bed) throw new Error('ベッドを持っていません')
+    // 定位置(z=-1)から南(+Z)を向いて置くので、頭側が z=+1 に伸びる
+    await this.placeFurniture(bed.name, this.bedFoot)
+  }
+
+  placeChest () { return this.placeFurniture('chest', this.chestPos) }
+  placeTorch () { return this.placeFurniture('torch', this.torchPos) }
+
+  // ---- 収納 ----
+  needsDeposit () {
+    return this.bot.inventory.items().some(i => keepAmount(i.name) < Infinity &&
+      count(this.bot, i.name) > keepAmount(i.name))
+  }
+
+  async deposit () {
+    if (!this.hasChest() || !this.needsDeposit()) return
+    const bot = this.bot
+    await this.enter()
+    await goToBlock(bot, this.homeSpot)
+    const chest = await bot.openContainer(bot.blockAt(this.chestPos))
+    const stored = []
+    try {
+      const names = [...new Set(bot.inventory.items().map(i => i.name))]
+      for (const name of names) {
+        const excess = count(bot, name) - keepAmount(name)
+        if (excess <= 0) continue
+        try {
+          await chest.deposit(bot.registry.itemsByName[name].id, null, excess)
+          stored.push(`${name}×${excess}`)
+        } catch (e) {
+          bot.agent?.log('チェストがいっぱいです', false)
+          break
+        }
+        await sleep(100)
+      }
+    } finally {
+      chest.close()
+    }
+    if (stored.length) bot.agent?.log(`チェストに格納: ${stored.join(', ')}`)
+  }
+}
+
+module.exports = { Base, keepAmount }
