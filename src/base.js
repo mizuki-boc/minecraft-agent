@@ -3,7 +3,7 @@
 //   上から見た図（北が上 = -Z）
 //
 //     z=-4   . . . O . . .     O: 出入口の外側（ここに立って栓を掘る）
-//     z=-3   # # # D # # #     D: 出入口の栓（丸石2段。出入りのたびに掘って塞ぐ）
+//     z=-3   # # # D # # #     D: 出入口（ドア。ドアを付けるまでは丸石2段の栓で塞ぐ）
 //     z=-2   # F . H . C #     H: 定位置  F: かまど  C: チェスト
 //     z=-1   # W . . . . #     W: 作業台
 //     z= 0   # . . . . . #
@@ -41,6 +41,7 @@ function keepAmount (name, bot) {
   if (name.endsWith('_log')) return 8
   if (name === 'coal' || name === 'charcoal') return 8 // たいまつ・かまどの燃料
   if (name.endsWith('_bed') || name === 'chest') return 1
+  if (name.endsWith('_door')) return 1 // 壊されたときの付け直し用
   return 0
 }
 
@@ -71,6 +72,8 @@ class Base {
   get homeSpot () { return this.at(0, 0, -IN) }
   get outsideSpot () { return this.at(0, 0, -(R + 1)) }
   get plugCells () { return [this.at(0, 0, -R), this.at(0, 1, -R)] }
+  get doorPos () { return this.at(0, 0, -R) } // ドアの下半分（上半分は y+1）
+  get doorInstalled () { return this.memory.get('doorInstalled', false) }
   get furnacePos () { return this.at(-2, 0, -2) }
   get chestPos () { return this.at(2, 0, -2) }
   get tablePos () { return this.at(-2, 0, -1) }
@@ -90,7 +93,13 @@ class Base {
       for (let dz = -R; dz <= R; dz++) {
         const ring = Math.max(Math.abs(dx), Math.abs(dz))
         ;(ring <= IN ? floorIn : floorOut).push(this.at(dx, -1, dz))
-        if (ring === R) for (let dy = 0; dy < 3; dy++) walls[dy].push(this.at(dx, dy, dz))
+        if (ring === R) {
+          for (let dy = 0; dy < 3; dy++) {
+            const p = this.at(dx, dy, dz)
+            if (this.origin && this.doorInstalled && this.isDoorway(p)) continue // ドアの場所
+            walls[dy].push(p)
+          }
+        }
         roof[R - ring].push(this.at(dx, 3, dz))
       }
     }
@@ -98,6 +107,9 @@ class Base {
   }
 
   shellCells () { return this.shellPhases().flat() }
+
+  // 出入口のマス（ドアを付けたあとは、丸石で埋める対象から外す）
+  isDoorway (pos) { return this.plugCells.some(p => p.equals(pos)) }
 
   interiorCells () {
     const cells = []
@@ -125,6 +137,14 @@ class Base {
     return this.furniture.some(p => p.equals(pos))
   }
 
+  // 拠点とそのまわり（壁から2ブロック、床下8ブロック、屋根上3ブロック）か。
+  // ここの地面や岩は拠点を支えているので、資材として掘らない
+  isNearBase (pos, margin = 2) {
+    if (!this.origin) return false
+    const d = pos.minus(this.origin)
+    return Math.abs(d.x) <= R + margin && Math.abs(d.z) <= R + margin && d.y >= -9 && d.y <= 6
+  }
+
   isInside () {
     if (!this.origin || !this.built) return false
     const d = this.bot.entity.position.floored().minus(this.origin)
@@ -136,6 +156,10 @@ class Base {
   hasTorch () { return this.built && this.bot.blockAt(this.torchPos)?.name === 'torch' }
   hasFurnace () { return this.built && this.bot.blockAt(this.furnacePos)?.name === 'furnace' }
   hasTable () { return this.built && this.bot.blockAt(this.tablePos)?.name === 'crafting_table' }
+  hasDoor () {
+    const n = this.built ? this.bot.blockAt(this.doorPos)?.name : null
+    return !!n && n.endsWith('_door') && !n.includes('trapdoor')
+  }
 
   // 埋める必要があるセル（空気・草花・葉っぱ）
   needsPlacing (block) {
@@ -383,11 +407,18 @@ class Base {
   }
 
   // ---- 出入り ----
+  // ドアがあればドアを開けて通り、閉める。なければ丸石の栓を掘って通り、塞ぐ
   async enter () {
     if (this.isInside()) return
     const bot = this.bot
     // 地下の採掘場所から帰ってくることもあるので、制限時間は長めに
     await goToBlock(bot, this.outsideSpot, 5 * 60 * 1000)
+    if (this.hasDoor()) {
+      await this.setDoor(true)
+      await this.walkThrough([this.doorPos, this.homeSpot])
+      await this.setDoor(false)
+      return
+    }
     for (const p of [...this.plugCells].reverse()) await digAt(bot, p)
     await goToBlock(bot, this.homeSpot)
     await this.seal()
@@ -397,9 +428,72 @@ class Base {
     if (!this.isInside()) return
     const bot = this.bot
     await goToBlock(bot, this.homeSpot)
+    if (this.hasDoor()) {
+      await this.setDoor(true)
+      await this.walkThrough([this.doorPos, this.outsideSpot])
+      await this.setDoor(false)
+      return
+    }
     for (const p of [...this.plugCells].reverse()) await digAt(bot, p)
     await goToBlock(bot, this.outsideSpot)
     await this.seal()
+  }
+
+  // ドアを開ける(true) / 閉める(false)
+  async setDoor (open) {
+    const bot = this.bot
+    for (let i = 0; i < 3; i++) {
+      const door = bot.blockAt(this.doorPos)
+      if (!door || !door.name.endsWith('_door')) return
+      const isOpen = door.getProperties?.().open === true || door.getProperties?.().open === 'true'
+      if (isOpen === open) return
+      await bot.lookAt(this.doorPos.offset(0.5, 0.5, 0.5), true)
+      await bot.activateBlock(door)
+      await sleep(250)
+    }
+  }
+
+  // 戸口を通るときはパス探索を使わず、まっすぐ歩く（ドアをパス探索が扱えないことがあるため）
+  async walkThrough (cells) {
+    const bot = this.bot
+    for (const cell of cells) {
+      const target = cell.offset(0.5, 0, 0.5)
+      await bot.lookAt(target.offset(0, 1.6, 0), true)
+      bot.setControlState('forward', true)
+      const deadline = Date.now() + 3000
+      while (Date.now() < deadline) {
+        const p = bot.entity.position
+        if (Math.hypot(p.x - target.x, p.z - target.z) < 0.35) break
+        await bot.lookAt(target.offset(0, 1.6, 0), true)
+        await sleep(50)
+      }
+      bot.setControlState('forward', false)
+    }
+    await sleep(150)
+    const p = bot.entity.position.floored()
+    const last = cells[cells.length - 1]
+    if (p.x !== last.x || p.z !== last.z) await goToBlock(bot, last, 10000) // ずれたら補正
+  }
+
+  // 拠点の出入口にドアを付ける（丸石の栓を外して、ドアを置く）
+  async installDoor () {
+    const bot = this.bot
+    const door = findItem(bot, n => n.endsWith('_door') && !n.includes('trapdoor') && n !== 'iron_door')
+    if (!door) throw new Error('ドアを持っていません')
+    await this.enter()
+    await goToBlock(bot, this.homeSpot)
+    // 栓（丸石2段）を外す。上から
+    for (const p of [...this.plugCells].reverse()) {
+      if (!isAir(bot.blockAt(p)) && !bot.blockAt(p).name.endsWith('_door')) await digAt(bot, p)
+    }
+    // 定位置から北(-Z)を向いて、戸口の床の上に置く
+    await placeAt(bot, this.doorPos, door.name, { allowMove: false })
+    await sleep(300)
+    if (!this.hasDoor()) throw new Error('ドアを置けませんでした')
+    this.memory.set('doorInstalled', true)
+    await this.setDoor(false)
+    this.memory.journal('base', '拠点にドアを付けた', this.doorPos)
+    bot.agent?.log('拠点にドアを付けました。これで出入りが楽になります')
   }
 
   async seal () {

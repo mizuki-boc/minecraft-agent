@@ -142,6 +142,20 @@ function buildPlan (agent) {
       }
     },
     {
+      // 毎回丸石の栓を掘って塞ぐのは時間がかかるので、ドアにする（壊されたら付け直す）
+      name: '拠点にドアを付ける',
+      done: () => base.hasDoor(),
+      run: async () => {
+        if (!findItem(bot, n => n.endsWith('_door') && !n.includes('trapdoor') && n !== 'iron_door')) {
+          // ドアは同じ種類の板材6枚から3枚できる（作業台が必要）
+          await ensurePlanks(bot, 6 + tableExtra(bot))
+          const plank = bot.inventory.items().filter(i => isPlanks(i.name)).sort((a, b) => b.count - a.count)[0]
+          await craftItem(bot, plank.name.replace(/_planks$/, '_door'))
+        }
+        await base.installDoor()
+      }
+    },
+    {
       name: 'ベッドを作って拠点に置く',
       done: () => base.hasBed(),
       run: async () => {

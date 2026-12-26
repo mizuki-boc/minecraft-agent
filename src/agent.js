@@ -194,10 +194,11 @@ class Agent {
     const scaffold = ['cobblestone', 'cobbled_deepslate', 'dirt', 'netherrack']
       .map(n => bot.registry.itemsByName[n]?.id).filter(id => id !== undefined)
     if (Array.isArray(m.scafoldingBlocks)) m.scafoldingBlocks = scaffold
-    // ベッドは壊さない（チェストは既定で壊さない設定）
+    // ベッド・ドアは壊さない（チェストは既定で壊さない設定）
     for (const name of Object.keys(bot.registry.blocksByName)) {
-      if (name.endsWith('_bed')) m.blocksCantBreak.add(bot.registry.blocksByName[name].id)
+      if (name.endsWith('_bed') || name.endsWith('_door')) m.blocksCantBreak.add(bot.registry.blocksByName[name].id)
     }
+    if ('canOpenDoors' in m) m.canOpenDoors = true
     // 完成した拠点の壁・床・屋根をパス探索で掘らない
     if (Array.isArray(m.exclusionAreasBreak)) {
       m.exclusionAreasBreak.push(block =>
@@ -512,7 +513,7 @@ class Agent {
         const o = this.base.origin
         this.say(`HP ${Math.round(bot.health)}/20 空腹 ${bot.food}/20 位置 (${p.x},${p.y},${p.z})`)
         this.say(`作業: ${this.currentStep || 'なし'} / 拠点: ${o ? `(${o.x},${o.y},${o.z})` : '未定'}${this.base.built ? ' 完成' : ''}`)
-        this.say(`ベッド:${this.base.hasBed() ? '○' : '×'} チェスト:${this.base.hasChest() ? '○' : '×'} たいまつ:${this.base.hasTorch() ? '○' : '×'} かまど:${this.base.hasFurnace() ? '○' : '×'} 作業台:${this.base.hasTable() ? '○' : '×'}`)
+        this.say(`ベッド:${this.base.hasBed() ? '○' : '×'} チェスト:${this.base.hasChest() ? '○' : '×'} たいまつ:${this.base.hasTorch() ? '○' : '×'} かまど:${this.base.hasFurnace() ? '○' : '×'} 作業台:${this.base.hasTable() ? '○' : '×'} ドア:${this.base.hasDoor() ? '○' : '×'}`)
         this.say(`ダイヤモンド: 手持ち ${count(bot, 'diamond')} 個 / 累計 ${this.memory.get('diamondsTotal', 0)} 個`)
       } else if (cmd === '!log') {
         // 最近の行動の記録

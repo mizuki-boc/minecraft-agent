@@ -6,8 +6,9 @@ const { isWet, isExposed } = require('./water')
 const { lookAround } = require('./vision')
 
 // 狙ってよい場所か（拠点・危険地帯・水辺は除く）
+// （拠点のまわり2ブロックと真下の地面は、拠点を支えているので掘らない）
 const allowed = (bot) => (p) =>
-  !bot.agent?.base?.isProtected(p) && !bot.agent?.isDangerZone(p) && !isWet(bot, p)
+  !bot.agent?.base?.isNearBase(p) && !bot.agent?.isDangerZone(p) && !isWet(bot, p)
 
 /**
  * 掘る候補の優先順位をつける。
@@ -42,6 +43,9 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
   const ids = blockNames
     .map(n => bot.registry.blocksByName[n]?.id)
     .filter(id => id !== undefined)
+
+  // 資材は必ず拠点の外で集める（中から壁越しや床下を掘らない）
+  if (bot.agent?.base?.isInside()) await bot.agent.base.leave()
 
   let explored = 0
   let failures = 0

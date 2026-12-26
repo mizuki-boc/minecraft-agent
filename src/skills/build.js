@@ -174,6 +174,7 @@ async function placeNearby (bot, itemName) {
           const pos = base.offset(dx, dy, dz)
           if (bot.agent?.base?.isProtected(pos)) continue
           if (!isAir(bot.blockAt(pos))) continue
+          if (bot.agent?.base?.isNearBase(pos) && !bot.agent.base.isInside()) continue // 拠点の壁ぎわには置かない
           if (!isSolid(bot.blockAt(pos.offset(0, -1, 0)))) continue
           if (occupiedByBot(bot, pos)) continue
           try {
