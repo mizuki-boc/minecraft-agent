@@ -6,6 +6,7 @@ const { Base } = require('./base')
 const { Combat } = require('./skills/combat')
 const { Breath, isWater } = require('./skills/water')
 const { unstuck } = require('./skills/unstuck')
+const { lightIfDark } = require('./skills/light')
 const { eatIfHungry, isNight, sleepInBed } = require('./skills/survival')
 const { goToBlock } = require('./skills/movement')
 const { buildPlan, buildRoutine } = require('./brain')
@@ -71,7 +72,11 @@ class Agent {
     this.anchor = bot.entity.position.clone()
     this.anchorT = Date.now()
     this.watch = setInterval(() => this.checkStuck(), 2000)
-    bot.once('end', () => { clearInterval(this.heartbeat); clearInterval(this.watch) })
+    // 4秒ごとに、暗い場所に居続けていないか確認（居続けているならたいまつを置く）
+    this.lightAnchor = bot.entity.position.clone()
+    this.lightAnchorT = Date.now()
+    this.lightTimer = setInterval(() => this.checkLight(), 4000)
+    bot.once('end', () => { clearInterval(this.heartbeat); clearInterval(this.watch); clearInterval(this.lightTimer) })
 
     await this.loop()
   }
@@ -98,6 +103,14 @@ class Agent {
     if (!base.built) return
     const missing = base.missingBlocks()
     if (missing === null) return // まだ見えていない
+    if (base.hasSkyAccess() === false) {
+      const o = base.origin
+      this.log(`拠点 (${o.x}, ${o.y}, ${o.z}) は地下にあって危ないので、地上に建て直します`)
+      this.memory.journal('base', '地下の拠点を放棄して地上に移る', o)
+      this.memory.forgetBase()
+      this.setupWorldState()
+      return
+    }
     if (missing > 70 && !base.hasBed() && !base.hasChest()) {
       const o = base.origin
       this.log(`記憶にある拠点 (${o.x}, ${o.y}, ${o.z}) が見当たりません。新しく建て直します`)
@@ -243,6 +256,29 @@ class Agent {
 
   // 動かなくても正常な時間を宣言する（かまど待ち・拠点での待機など）
   holdStill (ms) { this.stationaryUntil = Math.max(this.stationaryUntil, Date.now() + ms) }
+
+  // ---- 明るさの確保 ----
+  // 同じ場所（半径4ブロック）に15秒以上いて、そこが暗ければたいまつを置く
+  async checkLight () {
+    const bot = this.bot
+    if (!this.running || this.lighting) return
+    const p = bot.entity.position
+    if (p.distanceTo(this.lightAnchor) > 4) {
+      this.lightAnchor = p.clone()
+      this.lightAnchorT = Date.now()
+      return
+    }
+    if (Date.now() - this.lightAnchorT < 15000) return
+    if (this.paused || bot.isSleeping || this.combat.active || this.breath.active ||
+        this.recovering || bot.pathfinder.isMoving() || bot.targetDigBlock) return
+    this.lighting = true
+    try {
+      await lightIfDark(bot)
+    } catch (_) {
+    } finally {
+      this.lighting = false
+    }
+  }
 
   // ---- スタック検知 ----
   checkStuck () {

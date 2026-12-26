@@ -8,6 +8,12 @@ const { sleep, isBuildBlock } = require('../util')
 const { goToBlock } = require('./movement')
 const { digAt, placeAt, isAir, isSolid } = require('./build')
 const { collectUntil } = require('./gather')
+const { lightIfDark } = require('./light')
+
+// 暗い地下で長くいる場所なので、たいまつで明るくしてから進む（失敗しても作業は続ける）
+async function keepLit (bot) {
+  try { await lightIfDark(bot) } catch (_) {}
+}
 
 // 北・東・南・西
 const DIRS = [new Vec3(0, 0, -1), new Vec3(1, 0, 0), new Vec3(0, 0, 1), new Vec3(-1, 0, 0)]
@@ -101,6 +107,7 @@ async function descend (bot, agent, targetY) {
   while (bot.entity.position.floored().y > targetY) {
     try {
       await stairStep(bot, DIRS[dirIndex])
+      await keepLit(bot)
       blocked = 0
       const p = bot.entity.position.floored()
       agent.memory.set('mine', { x: p.x, y: p.y, z: p.z, dir: dirIndex })
@@ -127,6 +134,7 @@ function makeTunnelExplorer (bot, agent, length = 16) {
     for (let i = 0; i < length; i++) {
       try {
         await tunnelStep(bot, DIRS[dirIndex])
+        await keepLit(bot)
       } catch (e) {
         if (agent.combat.active) throw e
         agent.log(`トンネル: ${e.message} → 向きを変えます`, false)
@@ -153,7 +161,9 @@ async function mineDeep (bot, agent, { ores, item, target, y, label, shouldStop 
     // 近くになかった → 下りる
   }
   await descend(bot, agent, y)
+  await keepLit(bot)
   return collectUntil(bot, ores, item, target, {
+    afterEach: () => keepLit(bot), // 鉱石を掘るたびに周りの明るさを確認
     maxDistance: 32,
     exploreTries: 10,
     label,

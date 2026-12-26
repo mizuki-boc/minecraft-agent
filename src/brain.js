@@ -18,6 +18,41 @@ const isBuild = (n) => isBuildBlock(n)
 const IRON_ORES = ['iron_ore', 'deepslate_iron_ore']
 const DIAMOND_ORES = ['diamond_ore', 'deepslate_diamond_ore']
 
+/**
+ * たいまつを n 本以上にする。材料は 石炭（なければ探す）→ 木炭（原木をかまどで焼く）の順。
+ * たいまつ4本 = 石炭(木炭)1個 + 棒1本
+ */
+async function ensureTorches (agent, n) {
+  const { bot, base } = agent
+  if (count(bot, 'torch') >= n) return
+  const need = Math.ceil((n - count(bot, 'torch')) / 4)
+  const fuel = () => count(bot, 'coal') + count(bot, 'charcoal')
+
+  if (fuel() < need) {
+    try {
+      await base.leave()
+      await mineCoal(bot, count(bot, 'coal') + (need - fuel()))
+    } catch (e) {
+      if (agent.combat.active) throw e
+      agent.log('石炭が見つからないので、原木を焼いて木炭を作ります', false)
+    }
+  }
+  if (fuel() < need && base.hasFurnace()) {
+    const logs = need - fuel()
+    // 燃料の板材にも原木を使うので多めに
+    if (count(bot, isLog) < logs * 2 + 2) {
+      await base.leave()
+      await gatherLogs(bot, logs * 2 + 2)
+    }
+    const log = findItem(bot, isLog)
+    await base.smelt(log.name, Math.min(log.count, logs))
+  }
+  const k = Math.min(need, fuel())
+  if (k <= 0) throw new Error('たいまつの材料（石炭・木炭）がありません')
+  await ensureSticks(bot, k)
+  await craftItem(bot, 'torch', k * 4)
+}
+
 function buildPlan (agent) {
   const { bot, base, config } = agent
 
@@ -102,28 +137,6 @@ function buildPlan (agent) {
       }
     },
     {
-      // 暗い室内には敵がわくので、石炭が手に入ればたいまつを置く
-      name: 'たいまつで拠点を照らす',
-      done: () => base.hasTorch() || agent.cooldownActive('torch'),
-      run: async () => {
-        if (!has(bot, 'torch')) {
-          if (!has(bot, 'coal') && !has(bot, 'charcoal')) {
-            try {
-              await base.leave()
-              await mineCoal(bot, 1)
-            } catch (e) {
-              agent.log('石炭が見つからないので、たいまつは後回しにします')
-              agent.setCooldown('torch', 10 * 60 * 1000)
-              return
-            }
-          }
-          await ensureSticks(bot, 1)
-          await craftItem(bot, 'torch', 4)
-        }
-        await base.placeTorch()
-      }
-    },
-    {
       // 鉄鉱石を焼いて鉄インゴットにするために必要
       name: 'かまどを作って拠点に置く',
       done: () => base.hasFurnace(),
@@ -137,6 +150,21 @@ function buildPlan (agent) {
         }
         await base.placeFurnace()
       }
+    },
+    {
+      // 暗い室内には敵がわくので、たいまつで照らす
+      name: 'たいまつで拠点を照らす',
+      done: () => base.hasTorch(),
+      run: async () => {
+        await ensureTorches(agent, 4)
+        await base.placeTorch()
+      }
+    },
+    {
+      // 地下は暗く、敵がわき続ける。たいまつを持って行き、7ブロックおきに置く
+      name: '地下用のたいまつを用意する',
+      done: () => count(bot, 'torch') >= 8,
+      run: () => ensureTorches(agent, 16)
     },
     {
       // 鉄鉱石は石のツルハシ以上、ダイヤモンドは鉄のツルハシ以上でないと回収できない

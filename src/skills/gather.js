@@ -30,7 +30,8 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
   const {
     maxDistance = 64, batch = 6, exploreTries = 4, label = blockNames[0],
     explorer = () => explore(bot), // 見つからないときの探し方（地下では別の方法を渡す）
-    shouldStop = () => false // 遠征の時間切れなど、途中でやめる条件
+    shouldStop = () => false, // 遠征の時間切れなど、途中でやめる条件
+    afterEach = async () => {} // 1つ掘るたびに呼ぶ（地下でたいまつを置く、など）
   } = opts
   const ids = blockNames
     .map(n => bot.registry.blocksByName[n]?.id)
@@ -63,6 +64,7 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
           () => { bot.pathfinder.setGoal(null); bot.collectBlock.cancelTask?.() }
         )
         failures = 0
+        await afterEach()
       } catch (e) {
         if (bot.agent?.combat.active || bot.agent?.breath.active) break // 戦闘・息継ぎで中断 → 失敗に数えない
         failures++

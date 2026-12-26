@@ -31,11 +31,11 @@ function keepAmount (name, bot) {
   if (name === 'diamond') return diamondToolsDone ? 0 : 5
   if (name === 'crafting_table') return 1
   if (isBuildBlock(name)) return 24 // 出入口の栓・足場用
-  if (name === 'torch') return 8
+  if (name === 'torch') return 32 // 地下で使う
   if (name === 'stick') return 8
   if (name.endsWith('_planks')) return 8
   if (name.endsWith('_log')) return 8
-  if (name === 'coal' || name === 'charcoal') return 4
+  if (name === 'coal' || name === 'charcoal') return 8 // たいまつ・かまどの燃料
   if (name.endsWith('_bed') || name === 'chest') return 1
   return 0
 }
@@ -149,24 +149,67 @@ class Base {
     this.memory.journal('base', '拠点を修理しました', this.origin)
   }
 
-  // 周囲から建てやすい場所（整地・掘削・設置が少ない場所）を選ぶ
+  // (x, z) の地表の高さ（一番上の地面ブロックの y）。水面なら null
+  surfaceY (x, z) {
+    const bot = this.bot
+    const top = Math.min(Math.floor(bot.entity.position.y) + 96, 319)
+    const bottom = Math.max(Math.floor(bot.entity.position.y) - 64, -64)
+    for (let y = top; y >= bottom; y--) {
+      const b = bot.blockAt(new Vec3(x, y, z))
+      if (!b || isAir(b)) continue
+      if (isLiquid(b)) return null
+      if (b.name.includes('leaves') || b.name.endsWith('_log')) continue // 木は地面ではない
+      if (isSolid(b)) return y
+    }
+    return null
+  }
+
+  // o を床の高さとする小屋の上が、空まで開けているか（地下・洞窟・木の下ではないか）
+  // columns: 調べる範囲（R=外周まで、1=内側3x3だけ）
+  skyOpen (o, columns = R) {
+    for (let dx = -columns; dx <= columns; dx++) {
+      for (let dz = -columns; dz <= columns; dz++) {
+        for (let dy = 4; dy <= 64; dy++) {
+          const b = this.bot.blockAt(o.offset(dx, dy, dz))
+          if (!b) break // 世界の上端・未読み込み
+          if (!isAir(b)) return false
+        }
+      }
+    }
+    return true
+  }
+
+  // 完成済みの拠点が地上にあるか（チャンク未読み込みなら null）
+  hasSkyAccess () {
+    if (!this.origin || !this.built) return null
+    if (!this.bot.blockAt(this.at(0, 4, 0))) return null
+    return this.skyOpen(this.origin, 1)
+  }
+
+  /**
+   * 拠点を建てる場所を選ぶ。必ず「地上」（真上が空まで開けている場所）にする。
+   * 地下や洞窟の中にいても、その真上の地表を基準に探す。
+   * その中から、整地・掘削・設置が少なく、近い場所を選ぶ。
+   */
   chooseSite () {
     const bot = this.bot
     const me = bot.entity.position.floored()
     let best = null
-    for (let ox = -12; ox <= 12; ox += 2) {
-      for (let oz = -12; oz <= 12; oz += 2) {
-        for (let oy = -2; oy <= 2; oy++) {
-          const o = me.offset(ox, oy, oz)
+    for (const columns of [R, 1]) { // まず厳しく（5x5全部の上が空）、だめなら内側3x3だけ
+      for (let ox = -16; ox <= 16; ox += 2) {
+        for (let oz = -16; oz <= 16; oz += 2) {
+          const sy = this.surfaceY(me.x + ox, me.z + oz)
+          if (sy === null) continue
+          const o = new Vec3(me.x + ox, sy + 1, me.z + oz)
           const cost = this.siteCost(o)
-          if (cost === null) continue
+          if (cost === null || !this.skyOpen(o, columns)) continue
           const total = cost + Math.sqrt(ox * ox + oz * oz) * 0.1
           if (!best || total < best.total) best = { o, total }
         }
       }
+      if (best) return best.o
     }
-    if (!best) throw new Error('拠点を建てられる場所が見つかりません')
-    return best.o
+    throw new Error('地上に拠点を建てられる場所が見つかりません')
   }
 
   siteCost (o) {
@@ -212,7 +255,7 @@ class Base {
       await mineCobblestone(bot, need)
     }
 
-    await goToBlock(bot, this.origin)
+    await goToBlock(bot, this.origin, 5 * 60 * 1000) // 地下から地上へ戻ることもあるので長め
     bot.agent?.log('拠点を建設します')
 
     // 1) 内部を空ける / 壁・屋根の位置の草や葉を取り除く

@@ -109,6 +109,8 @@ async function smelt (bot, furnaceBlock, inputName, n) {
     await ensurePlanks(bot, Math.ceil(n / 1.5))
     fuel = findItem(bot, isPlanks).name
     fuelCount = Math.min(count(bot, fuel), Math.ceil(n / 1.5))
+    n = Math.min(n, count(bot, inputName)) // 原木を焼く場合、板材づくりで減っていることがある
+    if (n <= 0) return 0
   }
 
   const furnace = await withTimeout(bot.openFurnace(furnaceBlock), 15000, 'かまどを開く')
