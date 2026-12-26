@@ -3,6 +3,11 @@ const { count, isLog, isFood, withTimeout, sleep } = require('../util')
 const { goNear, explore } = require('./movement')
 const { equipBestWeapon } = require('./combat')
 const { isWet, isExposed } = require('./water')
+const { lookAround } = require('./vision')
+
+// 狙ってよい場所か（拠点・危険地帯・水辺は除く）
+const allowed = (bot) => (p) =>
+  !bot.agent?.base?.isProtected(p) && !bot.agent?.isDangerZone(p) && !isWet(bot, p)
 
 /**
  * 掘る候補の優先順位をつける。
@@ -13,9 +18,7 @@ const { isWet, isExposed } = require('./water')
 function rankCandidates (bot, positions) {
   const me = bot.entity.position
   return positions
-    .filter(p => !bot.agent?.base?.isProtected(p))
-    .filter(p => !bot.agent?.isDangerZone(p))
-    .filter(p => !isWet(bot, p))
+    .filter(allowed(bot))
     .map(p => ({ p, score: p.distanceTo(me) + (isExposed(bot, p) ? 0 : 12) + Math.max(0, me.y - p.y - 4) * 0.5 }))
     .sort((a, b) => a.score - b.score)
     .map(c => c.p)
@@ -31,7 +34,10 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
     maxDistance = 64, batch = 6, exploreTries = 4, label = blockNames[0],
     explorer = () => explore(bot), // 見つからないときの探し方（地下では別の方法を渡す）
     shouldStop = () => false, // 遠征の時間切れなど、途中でやめる条件
-    afterEach = async () => {} // 1つ掘るたびに呼ぶ（地下でたいまつを置く、など）
+    afterEach = async () => {}, // 1つ掘るたびに呼ぶ（地下でたいまつを置く、など）
+    useVision = true, // 周りを見渡して、見えているブロックを優先する
+    visionDistance = 64, // 見える距離
+    lookEveryMs = 15000 // 見渡す間隔
   } = opts
   const ids = blockNames
     .map(n => bot.registry.blocksByName[n]?.id)
@@ -39,20 +45,45 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
 
   let explored = 0
   let failures = 0
+  let visible = []
+  let lastLook = 0
+  let announced = false
+  const isTarget = (p) => ids.includes(bot.blockAt(p)?.type)
+  const key = (p) => `${p.x},${p.y},${p.z}`
+
   while (count(bot, itemMatch) < targetCount) {
     if (shouldStop()) return false
-    const positions = rankCandidates(bot, bot.findBlocks({ matching: ids, maxDistance, count: 128 }))
-      .slice(0, batch)
+
+    // 定期的に周りを見渡し、実際に見えている目標を探す
+    if (useVision && Date.now() - lastLook > lookEveryMs) {
+      if (bot.agent) await bot.agent.waitUntilSafe()
+      visible = await lookAround(bot, ids, { maxDistance: Math.max(maxDistance, visionDistance), filter: allowed(bot) })
+      lastLook = Date.now()
+      if (visible.length && !announced) {
+        const v = visible[0]
+        bot.agent?.log(`${label}が見えた！ (${v.x}, ${v.y}, ${v.z}) ${visible.length > 1 ? `ほか${visible.length - 1}個` : ''}`)
+        announced = true
+      }
+    }
+    visible = visible.filter(isTarget)
+
+    // 見えているものを最優先。その後に、見えていない（埋まっている）候補
+    const seen = new Set(visible.map(key))
+    const hidden = rankCandidates(bot, bot.findBlocks({ matching: ids, maxDistance, count: 128 }))
+      .filter(p => !seen.has(key(p)))
+    const positions = [...visible, ...hidden].slice(0, batch)
 
     if (positions.length === 0) {
       if (explored >= exploreTries) throw new Error(`${label} が見つかりません`)
       explored++
       await explorer()
+      lastLook = 0 // 移動したら見渡し直す
       continue
     }
 
     for (const pos of positions) {
       if (count(bot, itemMatch) >= targetCount || shouldStop()) break
+      if (useVision && Date.now() - lastLook > lookEveryMs) break // 見渡す時間
       const block = bot.blockAt(pos)
       if (!block || !ids.includes(block.type)) continue
       if (bot.agent) await bot.agent.waitUntilSafe()
@@ -89,11 +120,11 @@ const mineCobblestone = (bot, n) =>
 
 const mineCoal = (bot, n) =>
   collectUntil(bot, ['coal_ore', 'deepslate_coal_ore'], 'coal', n,
-    { label: '石炭', maxDistance: 48, exploreTries: 1 })
+    { label: '石炭', maxDistance: 48, exploreTries: 1, visionDistance: 96 })
 
 const mineIron = (bot, n) =>
   collectUntil(bot, ['iron_ore', 'deepslate_iron_ore'], 'raw_iron', n,
-    { label: '鉄鉱石', maxDistance: 48, exploreTries: 1 })
+    { label: '鉄鉱石', maxDistance: 48, exploreTries: 1, visionDistance: 96 })
 
 // 周囲に落ちているアイテムを拾う
 async function pickupItems (bot, radius = 8) {
