@@ -17,6 +17,14 @@ function start () {
     auth: config.auth
   })
 
+  // ワールドの識別に使う「シードのハッシュ」をログイン時に受け取っておく
+  bot._client.once('login', (packet) => {
+    const h = packet.hashedSeed ?? packet.worldState?.hashedSeed
+    if (h !== undefined && h !== null) {
+      bot.hashedSeed = JSON.stringify(h, (_, v) => typeof v === 'bigint' ? v.toString() : v)
+    }
+  })
+
   bot.loadPlugin(pathfinder)
   bot.loadPlugin(tool)
   bot.loadPlugin(collectBlock)

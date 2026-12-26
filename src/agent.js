@@ -50,15 +50,18 @@ class Agent {
   // ---- 起動：ワールドを特定して記憶を読み込み、前回の続きから再開する ----
   async init () {
     const bot = this.bot
-    // ワールドのスポーン地点が届くのを少し待つ（ワールドの識別に使う）
-    for (let i = 0; i < 20 && !bot.spawnPoint; i++) await sleep(250)
-    const worldId = Memory.makeWorldId(this.config.host, bot.spawnPoint)
-    this.memory.load(worldId)
+    // ワールドの識別に使う情報（スポーン地点・経過時間）が届くのを待つ
+    for (let i = 0; i < 40 && (!bot.spawnPoint || !this.worldAge()); i++) await sleep(250)
+    const worldId = Memory.makeWorldId(this.config.host, bot.hashedSeed, bot.spawnPoint)
+    this.memory.load(worldId,
+      { seedHash: bot.hashedSeed, age: this.worldAge() },
+      [Memory.legacyWorldId(this.config.host, bot.spawnPoint)])
+    console.log(`ワールドID: ${worldId}`)
 
-    this.base = new Base(bot, this.memory)
-    this.plan = buildPlan(this)
-    this.routine = buildRoutine(this)
-
+    this.setupWorldState()
+    if (this.memory.resetReason) {
+      this.log(`前回とは別のワールドのようです（${this.memory.resetReason}）。記憶をリセットして始めます`)
+    }
     this.announceResume()
     this.memory.journal('session', 'セッション開始', bot.entity.position)
 
@@ -73,8 +76,40 @@ class Agent {
     await this.loop()
   }
 
+  // ワールドの経過時間（tick）。ワールドを作り直すと 0 から始まる
+  worldAge () {
+    const age = this.bot.time?.age ?? this.bot.time?.bigAge
+    return age ? Number(age) : 0
+  }
+
+  // 記憶から拠点・計画を組み立てる（記憶をリセットしたときも呼ぶ）
+  setupWorldState () {
+    this.base = new Base(this.bot, this.memory)
+    this.plan = buildPlan(this)
+    this.routine = buildRoutine(this)
+    this.cooldowns = {}
+    this.failCounts = {}
+  }
+
+  // 拠点の記憶が正しいか確認する。記憶の場所に拠点がほとんど残っていなければ
+  // （別のワールドの記憶だった、すべて壊された、など）拠点の記憶を消して建て直す
+  verifyBase () {
+    const base = this.base
+    if (!base.built) return
+    const missing = base.missingBlocks()
+    if (missing === null) return // まだ見えていない
+    if (missing > 70 && !base.hasBed() && !base.hasChest()) {
+      const o = base.origin
+      this.log(`記憶にある拠点 (${o.x}, ${o.y}, ${o.z}) が見当たりません。新しく建て直します`)
+      this.memory.journal('base', '記憶の拠点が見つからないので忘れた', o)
+      this.memory.forgetBase()
+      this.setupWorldState()
+    }
+  }
+
   saveSession () {
     if (!this.memory.file) return
+    this.memory.updateAge(this.worldAge())
     const p = this.bot.entity?.position
     this.memory.set('lastSession', {
       t: Date.now(),
@@ -359,6 +394,7 @@ class Agent {
     await sleep(2000)
     while (this.running) {
       await this.waitUntilSafe()
+      this.verifyBase()
       // 体力が減っているときは、回復のために早めに食べる（満腹に近いほど回復する）
       const threshold = this.bot.health < 14 ? 20 : this.config.eatBelowFood
       await eatIfHungry(this.bot, threshold)
@@ -410,6 +446,16 @@ class Agent {
         const items = Object.entries(c.items).sort((a, b) => b[1] - a[1])
           .slice(0, 10).map(([n, k]) => `${n}×${k}`).join(', ')
         this.say(`チェストの中身（${ago(c.t)}時点）: ${items || '空'}`)
+      } else if (cmd === '!forget') {
+        // このワールドの記憶をリセットする（古い記憶は archive/ に残る）
+        this.abortCurrent('記憶をリセット')
+        this.memory.reset('!forget コマンド')
+        this.setupWorldState()
+        this.memory.journal('session', '記憶をリセット')
+        this.say('このワールドの記憶をリセットしました。最初からやり直します')
+      } else if (cmd === '!world') {
+        const fp = this.memory.get('fingerprint', {})
+        this.say(`ワールドID: ${this.memory.worldId}（経過時間 ${Math.round((fp.age || 0) / 24000)} 日）`)
       } else if (cmd === '!pause') {
         this.paused = true
         bot.pathfinder.setGoal(null)
