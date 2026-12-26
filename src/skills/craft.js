@@ -42,10 +42,11 @@ async function withCraftingTable (bot, fn) {
   if (table && reach(bot, table.position) > 4.3) {
     try {
       await goNear(bot, table.position, 2, 20000)
-    } catch (_) {
-      table = null
-    }
+    } catch (_) {}
+    // 近づけなかった（壁の向こう、など）→ その作業台は使わない
+    if (reach(bot, table.position) > 4.3) table = null
   }
+  if (table) table = bot.blockAt(table.position) // 最新の状態で取り直す
 
   let placedPos = null
   if (!table) {
@@ -58,6 +59,10 @@ async function withCraftingTable (bot, fn) {
     placedPos = await placeNearby(bot, 'crafting_table')
     table = bot.blockAt(placedPos)
   }
+
+  // 本当に作業台か、手が届くかを確認してから使う
+  if (!table || table.name !== 'crafting_table') throw new Error('作業台を用意できませんでした')
+  if (reach(bot, table.position) > 4.3) throw new Error('作業台に手が届きません')
 
   try {
     return await fn(table)
@@ -75,22 +80,36 @@ async function withCraftingTable (bot, fn) {
   }
 }
 
-// アイテムを qty 個クラフトする（2x2 で作れなければ作業台を使う）
+// レシピが 3x3（作業台が必要）か。requiresTable がなければ形の大きさで判定する
+function needsTable (recipe) {
+  if (typeof recipe.requiresTable === 'boolean') return recipe.requiresTable
+  const shape = recipe.inShape
+  if (shape) return shape.length > 2 || shape.some(row => row.length > 2)
+  return (recipe.ingredients?.length || 0) > 4
+}
+
+/**
+ * アイテムを qty 個クラフトする。
+ * 手持ち（2x2）で作れるレシピがあればそのまま作り、作業台が必要なもの（ツルハシ・剣・かまど・
+ * チェスト・ベッドなど）は、必ず作業台のところへ行ってから作る。
+ */
 async function craftItem (bot, name, qty = 1) {
   const item = bot.registry.itemsByName[name]
   if (!item) throw new Error(`不明なアイテム: ${name}`)
   const before = count(bot, name)
 
-  const inv = bot.recipesFor(item.id, null, 1, null)
-  if (inv.length) {
-    await bot.craft(inv[0], Math.ceil(qty / inv[0].result.count), null)
+  const small = bot.recipesFor(item.id, null, 1, null).filter(r => !needsTable(r))
+  if (small.length) {
+    await bot.craft(small[0], Math.ceil(qty / small[0].result.count), null)
   } else {
     await withCraftingTable(bot, async (table) => {
       const recipes = bot.recipesFor(item.id, null, 1, table)
       if (!recipes.length) throw new Error(`素材不足で ${name} を作れません`)
+      bot.agent?.log(`作業台で ${name} を作ります`, false)
       await bot.craft(recipes[0], Math.ceil(qty / recipes[0].result.count), table)
     })
   }
+  if (count(bot, name) <= before) throw new Error(`${name} のクラフトに失敗しました`)
   bot.agent?.log(`${name} をクラフトしました (${before} → ${count(bot, name)})`)
 }
 

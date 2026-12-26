@@ -115,4 +115,4 @@ async function explore (bot, distance = 48) {
 
 const fmt = (p) => `(${p.x}, ${p.y}, ${p.z})`
 
-module.exports = { goNear, goToBlock, explore, chooseExploreTarget, surfaceBlock, fmt }
+module.exports = { goNear, goToBlock, explore, chooseExploreTarget, surfaceBlock, fmt, runGoal }

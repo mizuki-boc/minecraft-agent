@@ -189,6 +189,11 @@ class Agent {
     m.allowSprinting = true
     // 泳ぐルートを避ける（海や湖を延々と泳がないように）
     if ('liquidCost' in m) m.liquidCost = 5
+    // 高い所へ行くときに足場として積んでよいブロック
+    m.allow1by1towers = true
+    const scaffold = ['cobblestone', 'cobbled_deepslate', 'dirt', 'netherrack']
+      .map(n => bot.registry.itemsByName[n]?.id).filter(id => id !== undefined)
+    if (Array.isArray(m.scafoldingBlocks)) m.scafoldingBlocks = scaffold
     // ベッドは壊さない（チェストは既定で壊さない設定）
     for (const name of Object.keys(bot.registry.blocksByName)) {
       if (name.endsWith('_bed')) m.blocksCantBreak.add(bot.registry.blocksByName[name].id)
