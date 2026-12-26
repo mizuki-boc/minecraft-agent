@@ -7,7 +7,7 @@ const { Combat } = require('./skills/combat')
 const { eatIfHungry, isNight, sleepInBed } = require('./skills/survival')
 const { goToBlock } = require('./skills/movement')
 const { buildPlan, buildRoutine } = require('./brain')
-const { sleep, freeSlots } = require('./util')
+const { sleep, freeSlots, count } = require('./util')
 
 class Agent {
   constructor (bot, config) {
@@ -44,6 +44,8 @@ class Agent {
     const m = new Movements(bot)
     m.canDig = true
     m.allowSprinting = true
+    // 泳ぐルートを避ける（海や湖を延々と泳がないように）
+    if ('liquidCost' in m) m.liquidCost = 5
     // ベッドは壊さない（チェストは既定で壊さない設定）
     for (const name of Object.keys(bot.registry.blocksByName)) {
       if (name.endsWith('_bed')) m.blocksCantBreak.add(bot.registry.blocksByName[name].id)
@@ -82,6 +84,9 @@ class Agent {
     while (this.combat.active || this.paused) await sleep(250)
   }
 
+  // t 以降に戦闘が始まったか（作業が戦闘で中断されたかの判定）
+  interruptedSince (t) { return this.combat.active || this.lastCombatStart >= t }
+
   setCooldown (key, ms) { this.cooldowns[key] = Date.now() + ms }
   cooldownActive (key) { return (this.cooldowns[key] || 0) > Date.now() }
 
@@ -99,7 +104,7 @@ class Agent {
         await step.run()
         return true
       } catch (e) {
-        if (this.lastCombatStart >= startedAt || this.combat.active) {
+        if (this.interruptedSince(startedAt)) {
           continue // 戦闘による中断 → 戦闘後に再開
         }
         failures++
@@ -160,7 +165,8 @@ class Agent {
         const o = this.base.origin
         this.say(`HP ${Math.round(bot.health)}/20 空腹 ${bot.food}/20 位置 (${p.x},${p.y},${p.z})`)
         this.say(`作業: ${this.currentStep || 'なし'} / 拠点: ${o ? `(${o.x},${o.y},${o.z})` : '未定'}${this.base.built ? ' 完成' : ''}`)
-        this.say(`ベッド:${this.base.hasBed() ? '○' : '×'} チェスト:${this.base.hasChest() ? '○' : '×'} たいまつ:${this.base.hasTorch() ? '○' : '×'}`)
+        this.say(`ベッド:${this.base.hasBed() ? '○' : '×'} チェスト:${this.base.hasChest() ? '○' : '×'} たいまつ:${this.base.hasTorch() ? '○' : '×'} かまど:${this.base.hasFurnace() ? '○' : '×'}`)
+        this.say(`ダイヤモンド: 手持ち ${count(bot, 'diamond')} 個 / 累計 ${this.memory.get('diamondsTotal', 0)} 個`)
       } else if (cmd === '!pause') {
         this.paused = true
         bot.pathfinder.setGoal(null)

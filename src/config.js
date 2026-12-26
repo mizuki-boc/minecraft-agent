@@ -13,6 +13,13 @@ module.exports = {
   counterAttackRadius: 16,
   // 空腹度がこれ未満なら食べる
   eatBelowFood: 14,
+  // 鉄・ダイヤモンドを探しに行く高さ（ダイヤは -59 付近が多いが、溶岩湖を避けて少し上）
+  ironY: Number(process.env.IRON_Y || 16),
+  diamondY: Number(process.env.DIAMOND_Y || -53),
+  // 1回の採掘遠征の制限時間（分）。終わったら拠点に戻ってチェストに格納する
+  tripMinutes: Number(process.env.TRIP_MINUTES || 10),
+  // 遠征前に持っておく食料の数
+  foodForTrip: 8,
   // 行動ログをゲーム内チャットにも流すか
   chatLog: process.env.CHAT_LOG !== '0'
 }

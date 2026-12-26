@@ -1,5 +1,5 @@
 // クラフト系スキル
-const { count, findItem, isLog, isPlanks, has } = require('../util')
+const { count, findItem, isLog, isPlanks, has, sleep } = require('../util')
 const { gatherLogs, pickupItems } = require('./gather')
 const { placeNearby, digAt, reach } = require('./build')
 const { goNear } = require('./movement')
@@ -90,4 +90,51 @@ async function craftItem (bot, name, qty = 1) {
   bot.agent?.log(`${name} をクラフトしました (${before} → ${count(bot, name)})`)
 }
 
-module.exports = { ensurePlanks, ensureSticks, withCraftingTable, craftItem }
+/**
+ * かまどで inputName を n 個焼く。燃料は石炭（8個焼ける）、なければ板材（1.5個焼ける）。
+ * 焼けた数を返す。
+ */
+async function smelt (bot, furnaceBlock, inputName, n) {
+  const reg = bot.registry
+  n = Math.min(n, count(bot, inputName))
+  if (n <= 0) return 0
+
+  let fuel = null
+  let fuelCount = 0
+  const coal = findItem(bot, x => x === 'coal' || x === 'charcoal')
+  if (coal && count(bot, coal.name) >= Math.ceil(n / 8)) {
+    fuel = coal.name
+    fuelCount = Math.ceil(n / 8)
+  } else {
+    await ensurePlanks(bot, Math.ceil(n / 1.5))
+    fuel = findItem(bot, isPlanks).name
+    fuelCount = Math.min(count(bot, fuel), Math.ceil(n / 1.5))
+  }
+
+  const furnace = await bot.openFurnace(furnaceBlock)
+  let got = 0
+  try {
+    if (furnace.outputItem()) await furnace.takeOutput() // 前回の焼き残し
+    const oldInput = furnace.inputItem()
+    if (oldInput && oldInput.name !== inputName) await furnace.takeInput()
+    const oldFuel = furnace.fuelItem()
+    if (!oldFuel || oldFuel.name === fuel) await furnace.putFuel(reg.itemsByName[fuel].id, null, fuelCount)
+    await furnace.putInput(reg.itemsByName[inputName].id, null, n)
+    bot.agent?.log(`かまどで ${inputName} を ${n} 個焼きます（燃料: ${fuel}）`)
+
+    const deadline = Date.now() + n * 10500 + 15000 // 1個10秒
+    while (got < n && Date.now() < deadline) {
+      await sleep(1000)
+      const out = furnace.outputItem()
+      if (out && out.count > 0) {
+        got += out.count
+        await furnace.takeOutput()
+      }
+    }
+  } finally {
+    furnace.close()
+  }
+  return got
+}
+
+module.exports = { ensurePlanks, ensureSticks, withCraftingTable, craftItem, smelt }

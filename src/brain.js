@@ -1,14 +1,23 @@
 // 行動計画：上から順に「まだ終わっていない最初のステップ」を実行する。
-// done() は毎回評価し直すので、道具を失っても自動でやり直す。
-const { count, has, hasTool, findItem, isLog, isPlanks, isBuildBlock } = require('./util')
-const { gatherLogs, mineCobblestone, mineCoal, mineIron, huntWool } = require('./skills/gather')
+// done() は毎回評価し直すので、道具を失ったり壊れたりしても自動でやり直す。
+//
+// 最終目標はダイヤモンドの収集。そのために
+//   木の道具 → 石の道具 → 拠点 → かまど → 鉄の道具 → ダイヤ採掘 → ダイヤの道具
+// の順に準備を進める。
+const { count, has, hasTool, findItem, isLog, isPlanks, isBuildBlock, isFood, freeSlots, sleep, RAW_MEAT } = require('./util')
+const { gatherLogs, mineCobblestone, mineCoal, huntWool, huntFood } = require('./skills/gather')
 const { ensurePlanks, ensureSticks, craftItem } = require('./skills/craft')
+const { mineDeep } = require('./skills/mining')
 
 // 作業台をまだ持っていなければ、その分の板材(4枚)も見込む
 const tableExtra = (bot) => (has(bot, 'crafting_table') ? 0 : 4)
+const isBuild = (n) => isBuildBlock(n)
+
+const IRON_ORES = ['iron_ore', 'deepslate_iron_ore']
+const DIAMOND_ORES = ['diamond_ore', 'deepslate_diamond_ore']
 
 function buildPlan (agent) {
-  const { bot, base } = agent
+  const { bot, base, config } = agent
 
   return [
     {
@@ -86,33 +95,138 @@ function buildPlan (agent) {
         }
         await base.placeTorch()
       }
+    },
+    {
+      // 鉄鉱石を焼いて鉄インゴットにするために必要
+      name: 'かまどを作って拠点に置く',
+      done: () => base.hasFurnace(),
+      run: async () => {
+        if (!has(bot, 'furnace')) {
+          if (count(bot, isBuild) < 8 + 4) {
+            await base.leave()
+            await mineCobblestone(bot, 8 + 4)
+          }
+          await craftItem(bot, 'furnace')
+        }
+        await base.placeFurnace()
+      }
+    },
+    {
+      // 鉄鉱石は石のツルハシ以上、ダイヤモンドは鉄のツルハシ以上でないと回収できない
+      name: '鉄を掘って鉄のツルハシと鉄の剣を作る',
+      done: () => hasTool(bot, 'pickaxe', 'iron') && hasTool(bot, 'sword', 'iron'),
+      run: async () => {
+        const needPick = !hasTool(bot, 'pickaxe', 'iron')
+        const needSword = !hasTool(bot, 'sword', 'iron')
+        const ingotsNeeded = (needPick ? 3 : 0) + (needSword ? 2 : 0)
+        const rawNeeded = ingotsNeeded - count(bot, 'iron_ingot')
+
+        if (rawNeeded > 0 && count(bot, 'raw_iron') < rawNeeded) {
+          await base.leave()
+          agent.log(`鉄鉱石を ${rawNeeded} 個探しに行きます`)
+          await mineDeep(bot, agent, {
+            ores: IRON_ORES, item: 'raw_iron', target: rawNeeded, y: config.ironY, label: '鉄鉱石'
+          })
+        }
+        if (count(bot, 'iron_ingot') < ingotsNeeded) {
+          await base.smelt('raw_iron', ingotsNeeded - count(bot, 'iron_ingot'))
+        }
+        await ensureSticks(bot, (needPick ? 2 : 0) + (needSword ? 1 : 0))
+        if (needPick) await craftItem(bot, 'iron_pickaxe')
+        if (needSword) await craftItem(bot, 'iron_sword')
+      }
     }
   ]
 }
 
-// 計画がすべて終わった後の日課：資源を集めてはチェストにしまう
+// ---- 最終目標：ダイヤモンド採掘の遠征 ----
 function buildRoutine (agent) {
-  const { bot, base } = agent
-  const isBuild = (n) => isBuildBlock(n)
-  const jobs = [
-    { name: '丸石を集める', run: () => mineCobblestone(bot, count(bot, isBuild) + 32) },
-    { name: '石炭を探す', run: () => mineCoal(bot, count(bot, 'coal') + 4) },
-    // 鉄鉱石は石のツルハシ以上が必要
-    { name: '鉄鉱石を探す', run: () => mineIron(bot, count(bot, 'raw_iron') + 3) },
-    { name: '原木を集める', run: () => gatherLogs(bot, count(bot, isLog) + 8) }
-  ]
-  let i = 0
-  return {
-    name: '日課（資源集め → チェストに格納）',
-    run: async () => {
-      const job = jobs[i++ % jobs.length]
-      agent.log(`日課: ${job.name}`)
+  const { bot, base, config } = agent
+
+  // 遠征前の準備：食料・建材・原木
+  async function prepare () {
+    if (count(bot, isFood) < config.foodForTrip) {
       await base.leave()
       try {
-        await job.run()
+        await huntFood(bot, config.foodForTrip)
       } catch (e) {
-        agent.log(`${job.name}: ${e.message}`, false)
+        agent.log(`食料集め: ${e.message}`, false)
       }
+      await cookFood()
+    }
+    if (count(bot, isBuild) < 32) {
+      await base.leave()
+      await mineCobblestone(bot, 32)
+    }
+    if (count(bot, isLog) + count(bot, isPlanks) / 4 < 3) {
+      await base.leave()
+      await gatherLogs(bot, 4)
+    }
+  }
+
+  // 生肉はかまどで焼いてから持っていく
+  async function cookFood () {
+    if (!base.hasFurnace()) return
+    for (const raw of Object.keys(RAW_MEAT)) {
+      if (has(bot, raw)) await base.smelt(raw, count(bot, raw))
+    }
+  }
+
+  // ダイヤが集まったらダイヤの道具を作る
+  async function craftDiamondTools () {
+    if (count(bot, 'diamond') >= 3 && !hasTool(bot, 'pickaxe', 'diamond')) {
+      await ensureSticks(bot, 2)
+      await craftItem(bot, 'diamond_pickaxe')
+      agent.log('ダイヤモンドのツルハシを作りました！')
+    }
+    if (count(bot, 'diamond') >= 2 && !hasTool(bot, 'sword', 'diamond')) {
+      await ensureSticks(bot, 1)
+      await craftItem(bot, 'diamond_sword')
+      agent.log('ダイヤモンドの剣を作りました！')
+    }
+  }
+
+  return {
+    name: 'ダイヤモンド採掘の遠征',
+    run: async () => {
+      // ダイヤモンドは鉄のツルハシ以上でないと回収できない
+      if (!hasTool(bot, 'pickaxe', 'iron')) {
+        agent.log('鉄のツルハシがまだないので、少し待ってから準備をやり直します', false)
+        await sleep(20000)
+        return
+      }
+      await prepare()
+      await base.leave()
+
+      const start = Date.now()
+      const before = count(bot, 'diamond')
+      const shouldStop = () =>
+        Date.now() - start > config.tripMinutes * 60 * 1000 || freeSlots(bot) < 3
+
+      agent.log('ダイヤモンドを探しに地下へ向かいます')
+      try {
+        await mineDeep(bot, agent, {
+          ores: DIAMOND_ORES, item: 'diamond', target: before + 5,
+          y: config.diamondY, label: 'ダイヤモンド', shouldStop
+        })
+      } catch (e) {
+        // 戦闘による中断はやり直し。それ以外は今回の遠征を切り上げて帰る
+        if (agent.interruptedSince(start)) throw e
+        agent.log(`採掘を切り上げます: ${e.message}`, false)
+      }
+
+      const gained = count(bot, 'diamond') - before
+      if (gained > 0) {
+        const total = agent.memory.get('diamondsTotal', 0) + gained
+        agent.memory.set('diamondsTotal', total)
+        agent.log(`ダイヤモンドを ${gained} 個見つけました！（累計 ${total} 個）`)
+      } else {
+        agent.log('今回はダイヤモンドが見つかりませんでした')
+      }
+
+      agent.log('拠点に戻ります')
+      await base.enter()
+      await craftDiamondTools()
       await base.deposit()
     }
   }

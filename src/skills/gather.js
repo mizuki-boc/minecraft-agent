@@ -1,5 +1,5 @@
 // 採集系スキル：ブロック採掘、アイテム拾い、動物狩り
-const { count, isLog, withTimeout, sleep } = require('../util')
+const { count, isLog, isFood, withTimeout, sleep } = require('../util')
 const { goNear, explore } = require('./movement')
 const { equipBestWeapon } = require('./combat')
 
@@ -9,7 +9,11 @@ const { equipBestWeapon } = require('./combat')
  * @param itemMatch  数える対象のアイテム名 or 判定関数（例: 'cobblestone'）
  */
 async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {}) {
-  const { maxDistance = 64, batch = 6, exploreTries = 4, label = blockNames[0] } = opts
+  const {
+    maxDistance = 64, batch = 6, exploreTries = 4, label = blockNames[0],
+    explorer = () => explore(bot), // 見つからないときの探し方（地下では別の方法を渡す）
+    shouldStop = () => false // 遠征の時間切れなど、途中でやめる条件
+  } = opts
   const ids = blockNames
     .map(n => bot.registry.blocksByName[n]?.id)
     .filter(id => id !== undefined)
@@ -17,6 +21,7 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
   let explored = 0
   let failures = 0
   while (count(bot, itemMatch) < targetCount) {
+    if (shouldStop()) return false
     const positions = bot.findBlocks({ matching: ids, maxDistance, count: 64 })
       .filter(p => !bot.agent?.base?.isProtected(p))
       .slice(0, batch)
@@ -24,12 +29,12 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
     if (positions.length === 0) {
       if (explored >= exploreTries) throw new Error(`${label} が見つかりません`)
       explored++
-      await explore(bot)
+      await explorer()
       continue
     }
 
     for (const pos of positions) {
-      if (count(bot, itemMatch) >= targetCount) break
+      if (count(bot, itemMatch) >= targetCount || shouldStop()) break
       const block = bot.blockAt(pos)
       if (!block || !ids.includes(block.type)) continue
       if (bot.agent) await bot.agent.waitUntilSafe()
@@ -49,6 +54,7 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
     }
   }
   bot.agent?.log(`${label}: ${count(bot, itemMatch)} 個そろいました`)
+  return true
 }
 
 const gatherLogs = (bot, n) => {
@@ -135,7 +141,28 @@ async function huntWool (bot, n = 3) {
   return woolColorWithAtLeast(bot, n)
 }
 
+// 動物を狩って食料を集める（遠征前の準備）
+const FOOD_ANIMALS = new Set(['cow', 'pig', 'sheep', 'chicken', 'rabbit', 'mooshroom'])
+async function huntFood (bot, n) {
+  let explored = 0
+  while (count(bot, isFood) < n) {
+    const animal = bot.nearestEntity(e =>
+      FOOD_ANIMALS.has(e.name) && e.position.distanceTo(bot.entity.position) < 48)
+    if (!animal) {
+      if (explored >= 4) throw new Error('食料になる動物が見つかりません')
+      explored++
+      await explore(bot, 48)
+      continue
+    }
+    bot.agent?.log(`食料のために ${animal.name} を狩ります`, false)
+    await killEntity(bot, animal)
+    await sleep(500)
+    await pickupItems(bot, 10)
+  }
+}
+
 module.exports = {
+  huntFood,
   collectUntil, gatherLogs, mineCobblestone, mineCoal, mineIron,
   pickupItems, killEntity, huntWool, woolColorWithAtLeast
 }

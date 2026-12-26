@@ -4,7 +4,7 @@
 //
 //     z=-3   . . O . .      O: 出入口の外側（ここに立って扉ブロックを掘る）
 //     z=-2   # # D # #      D: 出入口の栓（丸石2段。出入りのたびに掘って塞ぐ）
-//     z=-1   # . H C #      H: 定位置（ボットが立つ場所）  C: チェスト
+//     z=-1   # F H C #      H: 定位置（ボットが立つ場所）  C: チェスト  F: かまど
 //     z= 0   # . B . #      B: ベッド（足側）
 //     z=+1   # T B . #      B: ベッド（頭側）            T: たいまつ
 //     z=+2   # # # # #
@@ -12,16 +12,23 @@
 //
 // 床(y-1)・壁(y..y+2)・屋根(y+3) をすべて丸石で埋める。
 const { Vec3 } = require('vec3')
-const { count, findItem, isBuildBlock, sleep } = require('./util')
+const { count, findItem, isBuildBlock, isFood, hasTool, sleep } = require('./util')
 const { goToBlock } = require('./skills/movement')
 const { placeAt, digAt, isAir, isSolid, isLiquid } = require('./skills/build')
 const { mineCobblestone } = require('./skills/gather')
+const { smelt } = require('./skills/craft')
 
 const R = 2 // 外壁までの距離（5x5）
 
 // チェストに入れずに手元に残しておく量
-function keepAmount (name) {
+function keepAmount (name, bot) {
   if (/_(pickaxe|axe|sword|shovel|hoe)$/.test(name) || name === 'shears') return Infinity
+  if (isFood(name)) return Infinity // 遠征用の食料
+  // 道具がそろうまでは材料を手元に残す
+  const ironToolsDone = bot && hasTool(bot, 'pickaxe', 'iron') && hasTool(bot, 'sword', 'iron')
+  const diamondToolsDone = bot && hasTool(bot, 'pickaxe', 'diamond') && hasTool(bot, 'sword', 'diamond')
+  if (name === 'raw_iron' || name === 'iron_ingot') return ironToolsDone ? 0 : 5
+  if (name === 'diamond') return diamondToolsDone ? 0 : 5
   if (name === 'crafting_table') return 1
   if (isBuildBlock(name)) return 24 // 出入口の栓・足場用
   if (name === 'torch') return 8
@@ -50,6 +57,7 @@ class Base {
   get bedHead () { return this.at(0, 0, 1) }
   get chestPos () { return this.at(1, 0, -1) }
   get torchPos () { return this.at(-1, 0, 1) }
+  get furnacePos () { return this.at(-1, 0, -1) }
 
   // 床・壁・屋根の全セル（建てる順番：床 → 壁を下から → 屋根を外周から）
   shellCells () {
@@ -86,7 +94,7 @@ class Base {
     if (Math.abs(d.x) > R || Math.abs(d.z) > R || d.y < -1 || d.y > 3) return false
     const shell = d.y === -1 || d.y === 3 || Math.abs(d.x) === R || Math.abs(d.z) === R
     if (shell) return true
-    return [this.bedFoot, this.bedHead, this.chestPos, this.torchPos].some(p => p.equals(pos))
+    return [this.bedFoot, this.bedHead, this.chestPos, this.torchPos, this.furnacePos].some(p => p.equals(pos))
   }
 
   isInside () {
@@ -98,6 +106,7 @@ class Base {
   hasBed () { return this.built && this.bot.isABed(this.bot.blockAt(this.bedFoot)) }
   hasChest () { return this.built && this.bot.blockAt(this.chestPos)?.name === 'chest' }
   hasTorch () { return this.built && this.bot.blockAt(this.torchPos)?.name === 'torch' }
+  hasFurnace () { return this.built && this.bot.blockAt(this.furnacePos)?.name === 'furnace' }
 
   // 埋める必要があるセル（空気・草花・葉っぱ）
   needsPlacing (block) {
@@ -199,7 +208,8 @@ class Base {
   async enter () {
     if (this.isInside()) return
     const bot = this.bot
-    await goToBlock(bot, this.outsideSpot)
+    // 地下の採掘場所から帰ってくることもあるので、制限時間は長めに
+    await goToBlock(bot, this.outsideSpot, 5 * 60 * 1000)
     for (const p of [...this.plugCells].reverse()) await digAt(bot, p)
     await goToBlock(bot, this.homeSpot)
     await this.seal()
@@ -240,11 +250,20 @@ class Base {
 
   placeChest () { return this.placeFurniture('chest', this.chestPos) }
   placeTorch () { return this.placeFurniture('torch', this.torchPos) }
+  placeFurnace () { return this.placeFurniture('furnace', this.furnacePos) }
+
+  // 拠点のかまどで焼く
+  async smelt (inputName, n) {
+    if (!this.hasFurnace()) throw new Error('拠点にかまどがありません')
+    await this.enter()
+    await goToBlock(this.bot, this.homeSpot)
+    return smelt(this.bot, this.bot.blockAt(this.furnacePos), inputName, n)
+  }
 
   // ---- 収納 ----
   needsDeposit () {
-    return this.bot.inventory.items().some(i => keepAmount(i.name) < Infinity &&
-      count(this.bot, i.name) > keepAmount(i.name))
+    return this.bot.inventory.items().some(i =>
+      count(this.bot, i.name) > keepAmount(i.name, this.bot))
   }
 
   async deposit () {
@@ -257,7 +276,7 @@ class Base {
     try {
       const names = [...new Set(bot.inventory.items().map(i => i.name))]
       for (const name of names) {
-        const excess = count(bot, name) - keepAmount(name)
+        const excess = count(bot, name) - keepAmount(name, bot)
         if (excess <= 0) continue
         try {
           await chest.deposit(bot.registry.itemsByName[name].id, null, excess)
