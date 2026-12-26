@@ -9,6 +9,10 @@ async function ensurePlanks (bot, n) {
   while (count(bot, isPlanks) < n) {
     const need = n - count(bot, isPlanks)
     let log = findItem(bot, isLog)
+    if (!log && bot.agent?.base?.chestCount(isLog) > 0) {
+      await bot.agent.base.withdraw(isLog, Math.ceil(need / 4) + 2, '板材の材料')
+      log = findItem(bot, isLog)
+    }
     if (!log) {
       await gatherLogs(bot, Math.ceil(need / 4))
       log = findItem(bot, isLog)

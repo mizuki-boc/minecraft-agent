@@ -223,6 +223,7 @@ class Base {
     const missing = this.missingBlocks()
     if (!missing) return
     bot.agent?.log(`拠点のブロックが ${missing} 個欠けているので修理します`)
+    if (count(bot, isBuildBlock) < missing + 4) await this.withdraw(isBuildBlock, missing + 4 - count(bot, isBuildBlock), '修理')
     if (count(bot, isBuildBlock) < missing + 4) await mineCobblestone(bot, missing + 4)
     await this.enter()
     await this.placeShell({ tolerant: true })
@@ -334,6 +335,9 @@ class Base {
 
     // 建材が足りなければ先に集める
     const need = this.requiredBlocks() + 4
+    if (count(bot, isBuildBlock) < need && this.hasChest()) {
+      await this.withdraw(isBuildBlock, need - count(bot, isBuildBlock), '建材')
+    }
     if (count(bot, isBuildBlock) < need) {
       bot.agent?.log(`建材が足りないので丸石を集めます（必要: ${need}）`)
       await mineCobblestone(bot, need)
@@ -552,6 +556,56 @@ class Base {
     return smelt(this.bot, this.bot.blockAt(this.furnacePos), inputName, n)
   }
 
+  // ---- 取り出し ----
+  // チェストに入っている（と記録されている）数。match はアイテム名か判定関数
+  chestCount (match) {
+    const m = typeof match === 'function' ? match : (n) => n === match
+    const items = this.memory.get('chestContents')?.items || {}
+    return Object.entries(items).filter(([n]) => m(n)).reduce((s, [, c]) => s + c, 0)
+  }
+
+  /**
+   * チェストから取り出す。チェストに入っていなければ何もしない（拠点にも戻らない）。
+   * 取り出した数を返す。
+   */
+  async withdraw (match, n, label = '') {
+    if (!this.hasChest() || n <= 0 || this.chestCount(match) <= 0) return 0
+    const m = typeof match === 'function' ? match : (x) => x === match
+    const bot = this.bot
+    await this.enter()
+    await goToBlock(bot, this.homeSpot)
+    const chest = await withTimeout(bot.openContainer(bot.blockAt(this.chestPos)), 15000, 'チェストを開く')
+    let taken = 0
+    const names = []
+    try {
+      for (const item of chest.containerItems()) {
+        if (taken >= n || bot.inventory.emptySlotCount() <= 1) break
+        if (!m(item.name)) continue
+        const k = Math.min(item.count, n - taken)
+        try {
+          await chest.withdraw(item.type, null, k)
+          taken += k
+          names.push(`${item.name}×${k}`)
+        } catch (_) {}
+        await sleep(100)
+      }
+      this.snapshotChest(chest)
+    } finally {
+      chest.close()
+    }
+    if (taken) {
+      bot.agent?.log(`チェストから取り出しました: ${names.join(', ')}${label ? `（${label}）` : ''}`)
+      this.memory.journal('withdraw', `チェストから取り出し: ${names.join(', ')}`)
+    }
+    return taken
+  }
+
+  snapshotChest (chest) {
+    const contents = {}
+    for (const item of chest.containerItems()) contents[item.name] = (contents[item.name] || 0) + item.count
+    this.memory.set('chestContents', { t: Date.now(), items: contents })
+  }
+
   // ---- 収納 ----
   needsDeposit () {
     return this.bot.inventory.items().some(i =>
@@ -580,9 +634,7 @@ class Base {
         await sleep(100)
       }
       // チェストの中身を覚えておく（!chest で確認できる）
-      const contents = {}
-      for (const item of chest.containerItems()) contents[item.name] = (contents[item.name] || 0) + item.count
-      this.memory.set('chestContents', { t: Date.now(), items: contents })
+      this.snapshotChest(chest)
     } finally {
       chest.close()
     }

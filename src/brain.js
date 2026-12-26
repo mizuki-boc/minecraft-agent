@@ -25,8 +25,12 @@ const DIAMOND_ORES = ['diamond_ore', 'deepslate_diamond_ore']
 async function ensureTorches (agent, n) {
   const { bot, base } = agent
   if (count(bot, 'torch') >= n) return
+  // チェストにしまってある たいまつ・石炭 を先に使う
+  await base.withdraw('torch', n - count(bot, 'torch'), 'たいまつ')
+  if (count(bot, 'torch') >= n) return
   const need = Math.ceil((n - count(bot, 'torch')) / 4)
   const fuel = () => count(bot, 'coal') + count(bot, 'charcoal')
+  if (fuel() < need) await base.withdraw(x => x === 'coal' || x === 'charcoal', need - fuel(), 'たいまつの材料')
 
   if (fuel() < need) {
     try {
@@ -206,6 +210,9 @@ function buildPlan (agent) {
         const needPick = !hasTool(bot, 'pickaxe', 'iron')
         const needSword = !hasTool(bot, 'sword', 'iron')
         const ingotsNeeded = (needPick ? 3 : 0) + (needSword ? 2 : 0)
+        // ついで掘りでチェストにしまってある鉄を先に使う
+        await base.withdraw('iron_ingot', ingotsNeeded - count(bot, 'iron_ingot'), '鉄の道具')
+        await base.withdraw('raw_iron', ingotsNeeded - count(bot, 'iron_ingot') - count(bot, 'raw_iron'), '鉄の道具')
         const rawNeeded = ingotsNeeded - count(bot, 'iron_ingot')
 
         if (rawNeeded > 0 && count(bot, 'raw_iron') < rawNeeded) {
@@ -241,10 +248,12 @@ function buildRoutine (agent) {
       }
       await cookFood()
     }
+    if (count(bot, isBuild) < 32) await base.withdraw(isBuild, 32 - count(bot, isBuild), '遠征の準備')
     if (count(bot, isBuild) < 32) {
       await base.leave()
       await mineCobblestone(bot, 32)
     }
+    if (count(bot, isLog) + count(bot, isPlanks) / 4 < 3) await base.withdraw(isLog, 4, '遠征の準備')
     if (count(bot, isLog) + count(bot, isPlanks) / 4 < 3) {
       await base.leave()
       await gatherLogs(bot, 4)
@@ -259,8 +268,12 @@ function buildRoutine (agent) {
     }
   }
 
-  // ダイヤが集まったらダイヤの道具を作る
+  // ダイヤが集まったらダイヤの道具を作る（チェストにしまったダイヤも使う）
   async function craftDiamondTools () {
+    const needed = (hasTool(bot, 'pickaxe', 'diamond') ? 0 : 3) + (hasTool(bot, 'sword', 'diamond') ? 0 : 2)
+    if (needed > count(bot, 'diamond') && count(bot, 'diamond') + base.chestCount('diamond') >= Math.min(needed, 3)) {
+      await base.withdraw('diamond', needed - count(bot, 'diamond'), 'ダイヤの道具')
+    }
     if (count(bot, 'diamond') >= 3 && !hasTool(bot, 'pickaxe', 'diamond')) {
       await ensureSticks(bot, 2)
       await craftItem(bot, 'diamond_pickaxe')

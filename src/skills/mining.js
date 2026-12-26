@@ -9,10 +9,15 @@ const { goToBlock } = require('./movement')
 const { digAt, placeAt, isAir, isSolid } = require('./build')
 const { collectUntil } = require('./gather')
 const { lightIfDark } = require('./light')
+const { grabValuables } = require('./ores')
 
-// 暗い地下で長くいる場所なので、たいまつで明るくしてから進む（失敗しても作業は続ける）
+// 暗い地下で長くいる場所なので、たいまつで明るくしてから進む（失敗しても作業は続ける）。
+// あわせて、トンネルの壁に見えた価値の高い鉱石をついでに掘る
 async function keepLit (bot) {
   try { await lightIfDark(bot) } catch (_) {}
+  try { await grabValuables(bot, { radius: 8 }) } catch (e) {
+    if (bot.agent?.combat.active) throw e
+  }
 }
 
 // 北・東・南・西

@@ -4,6 +4,7 @@ const { goNear, explore } = require('./movement')
 const { equipBestWeapon } = require('./combat')
 const { isWet, isExposed } = require('./water')
 const { lookAround } = require('./vision')
+const { grabValuables } = require('./ores')
 
 // 狙ってよい場所か（拠点・危険地帯・水辺は除く）
 // （拠点のまわり2ブロックと真下の地面は、拠点を支えているので掘らない）
@@ -104,6 +105,7 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
       explored++
       await explorer()
       lastLook = 0 // 移動したら見渡し直す
+      await grabValuables(bot, { excludeIds: ids }) // 移動先で価値の高い鉱石が見えたら掘る
       continue
     }
 
@@ -122,6 +124,7 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
         )
         failures = 0
         await afterEach()
+        await grabValuables(bot, { excludeIds: ids }) // 途中で価値の高い鉱石が見えたら掘る
       } catch (e) {
         if (bot.agent?.combat.active || bot.agent?.breath.active) break // 戦闘・息継ぎで中断 → 失敗に数えない
         failures++
