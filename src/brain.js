@@ -5,7 +5,9 @@
 //   木の道具 → 石の道具 → 拠点 → かまど → 鉄の道具 → ダイヤ採掘 → ダイヤの道具
 // の順に準備を進める。
 const { count, has, hasTool, findItem, isLog, isPlanks, isBuildBlock, isFood, freeSlots, sleep, RAW_MEAT } = require('./util')
-const { gatherLogs, mineCobblestone, mineCoal, huntWool, huntFood } = require('./skills/gather')
+const { gatherLogs, mineCobblestone, mineCoal, huntWool, huntFood, pickupItems } = require('./skills/gather')
+const { goNear } = require('./skills/movement')
+const { Vec3 } = require('vec3')
 const { ensurePlanks, ensureSticks, craftItem } = require('./skills/craft')
 const { mineDeep } = require('./skills/mining')
 
@@ -20,6 +22,23 @@ function buildPlan (agent) {
   const { bot, base, config } = agent
 
   return [
+    {
+      // やられた直後なら、落とした持ち物を拾いに行く（アイテムは5分で消える）
+      name: 'やられた場所に落とした持ち物を拾いに行く',
+      done: () => {
+        const d = agent.memory.get('lastDeath')
+        return !d || d.recovered || Date.now() - d.t > 4 * 60 * 1000 ||
+          new Vec3(d.pos.x, d.pos.y, d.pos.z).distanceTo(bot.entity.position) > 200
+      },
+      run: async () => {
+        const d = agent.memory.get('lastDeath')
+        agent.memory.set('lastDeath', { ...d, recovered: true }) // 挑戦は1回だけ
+        if (base.isInside()) await base.leave()
+        await goNear(bot, new Vec3(d.pos.x, d.pos.y, d.pos.z), 2, 90000)
+        await pickupItems(bot, 8)
+        agent.log('落とした持ち物を拾いました')
+      }
+    },
     {
       name: '原木を集める',
       done: () => hasTool(bot, 'pickaxe') || count(bot, isLog) + count(bot, isPlanks) / 4 >= 6,
@@ -49,6 +68,12 @@ function buildPlan (agent) {
       name: '丸石の拠点を建てる',
       done: () => base.built,
       run: () => base.build()
+    },
+    {
+      // 再起動したときや、クリーパーに壊されたときに拠点を直す
+      name: '拠点の壊れた所を修理する',
+      done: () => !base.missingBlocks(),
+      run: () => base.repair()
     },
     {
       name: 'チェストを作って拠点に置く',
@@ -188,6 +213,7 @@ function buildRoutine (agent) {
 
   return {
     name: 'ダイヤモンド採掘の遠征',
+    repeat: true,
     run: async () => {
       // ダイヤモンドは鉄のツルハシ以上でないと回収できない
       if (!hasTool(bot, 'pickaxe', 'iron')) {
@@ -195,8 +221,14 @@ function buildRoutine (agent) {
         await sleep(20000)
         return
       }
-      await prepare()
-      await base.leave()
+      // 再起動したら地下の採掘場所にいた → 準備は済んでいるのでそのまま続ける
+      const underground = base.origin && bot.entity.position.y < base.origin.y - 10
+      if (underground) {
+        agent.log('地下にいるので、そのまま採掘を続けます')
+      } else {
+        await prepare()
+        await base.leave()
+      }
 
       const start = Date.now()
       const before = count(bot, 'diamond')
@@ -220,6 +252,7 @@ function buildRoutine (agent) {
         const total = agent.memory.get('diamondsTotal', 0) + gained
         agent.memory.set('diamondsTotal', total)
         agent.log(`ダイヤモンドを ${gained} 個見つけました！（累計 ${total} 個）`)
+        agent.memory.journal('diamond', `ダイヤモンドを ${gained} 個入手（累計 ${total}）`, bot.entity.position)
       } else {
         agent.log('今回はダイヤモンドが見つかりませんでした')
       }

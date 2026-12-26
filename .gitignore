@@ -1,2 +1,4 @@
 node_modules/
 data/memory.json
+data/memory.migrated.json
+data/worlds/

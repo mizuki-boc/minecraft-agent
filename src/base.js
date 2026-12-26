@@ -117,6 +117,38 @@ class Base {
     return this.shellCells().filter(p => this.needsPlacing(this.bot.blockAt(p))).length
   }
 
+  // 完成した拠点の壁・床・屋根で欠けているブロックの数（チャンク未読み込みなら null）
+  missingBlocks () {
+    if (!this.built || !this.origin) return 0
+    let missing = 0
+    for (const p of this.shellCells()) {
+      const b = this.bot.blockAt(p)
+      if (!b) return null
+      if (this.needsPlacing(b)) missing++
+    }
+    return missing
+  }
+
+  // 欠けた壁などを埋め直す（クリーパーに壊された、など）
+  async repair () {
+    const bot = this.bot
+    const missing = this.missingBlocks()
+    if (!missing) return
+    bot.agent?.log(`拠点のブロックが ${missing} 個欠けているので修理します`)
+    if (count(bot, isBuildBlock) < missing + 4) await mineCobblestone(bot, missing + 4)
+    await this.enter()
+    await goToBlock(bot, this.homeSpot)
+    for (const p of this.shellCells()) {
+      if (!this.needsPlacing(bot.blockAt(p))) continue
+      try {
+        await placeAt(bot, p, isBuildBlock, { allowMove: false })
+      } catch (e) {
+        bot.agent?.log(`修理できない場所があります: ${e.message}`, false)
+      }
+    }
+    this.memory.journal('base', '拠点を修理しました', this.origin)
+  }
+
   // 周囲から建てやすい場所（整地・掘削・設置が少ない場所）を選ぶ
   chooseSite () {
     const bot = this.bot
@@ -169,6 +201,7 @@ class Base {
       this.origin = this.chooseSite()
       this.memory.set('base', { x: this.origin.x, y: this.origin.y, z: this.origin.z })
       bot.agent?.log(`拠点の場所を (${this.origin.x}, ${this.origin.y}, ${this.origin.z}) に決めました`)
+      this.memory.journal('base', '拠点の場所を決定', this.origin)
     }
 
     // 建材が足りなければ先に集める
@@ -185,6 +218,7 @@ class Base {
     // 1) 内部を空ける / 壁・屋根の位置の草や葉を取り除く
     for (const p of this.interiorCells()) {
       if (p.equals(this.origin) || p.equals(this.origin.offset(0, 1, 0))) continue
+      if (this.isProtected(p)) continue // ベッド・チェストなどの家具は壊さない
       if (!isAir(bot.blockAt(p))) await digAt(bot, p)
     }
     for (const p of this.shellCells()) {
@@ -201,6 +235,7 @@ class Base {
 
     this.built = true
     this.memory.set('baseBuilt', true)
+    this.memory.journal('base', `拠点が完成 (${this.origin.x}, ${this.origin.y}, ${this.origin.z})`, this.origin)
     bot.agent?.log('拠点が完成しました！')
   }
 
@@ -287,10 +322,17 @@ class Base {
         }
         await sleep(100)
       }
+      // チェストの中身を覚えておく（!chest で確認できる）
+      const contents = {}
+      for (const item of chest.containerItems()) contents[item.name] = (contents[item.name] || 0) + item.count
+      this.memory.set('chestContents', { t: Date.now(), items: contents })
     } finally {
       chest.close()
     }
-    if (stored.length) bot.agent?.log(`チェストに格納: ${stored.join(', ')}`)
+    if (stored.length) {
+      bot.agent?.log(`チェストに格納: ${stored.join(', ')}`)
+      this.memory.journal('deposit', `チェストに格納: ${stored.join(', ')}`)
+    }
   }
 }
 

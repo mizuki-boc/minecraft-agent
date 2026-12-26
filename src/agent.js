@@ -1,7 +1,7 @@
 // エージェント本体：計画ループ・反射（戦闘）・チャットコマンドをまとめる
 const { Movements } = require('mineflayer-pathfinder')
 const { goals } = require('mineflayer-pathfinder')
-const { Memory } = require('./memory')
+const { Memory, ago, roundPos } = require('./memory')
 const { Base } = require('./base')
 const { Combat } = require('./skills/combat')
 const { eatIfHungry, isNight, sleepInBed } = require('./skills/survival')
@@ -16,10 +16,8 @@ class Agent {
     bot.agent = this
 
     this.memory = new Memory()
-    this.base = new Base(bot, this.memory)
+    this.base = null // ワールドの記憶を読み込んでから作る
     this.combat = new Combat(bot, config)
-    this.plan = buildPlan(this)
-    this.routine = buildRoutine(this)
 
     this.running = true
     this.paused = false
@@ -28,14 +26,82 @@ class Agent {
     this.lastCombatStart = 0
     this.chatQueue = []
 
-    this.combat.on('start', () => { this.lastCombatStart = Date.now() })
+    this.combat.on('start', (target) => {
+      this.lastCombatStart = Date.now()
+      this.memory.journal?.('combat', `${target.name} に攻撃されて反撃`, bot.entity.position)
+    })
     this.setupMovements()
     this.setupChat()
-    bot.on('death', () => this.log('やられてしまった…リスポーンしてやり直します'))
-    bot.once('end', () => { this.running = false })
+    bot.on('death', () => this.onDeath())
+    bot.once('end', () => { this.running = false; this.saveSession() })
 
-    this.log('起動しました。拠点づくりを始めます')
-    this.loop().catch(e => console.error('ループが停止しました', e))
+    this.init().catch(e => console.error('起動に失敗しました', e))
+  }
+
+  // ---- 起動：ワールドを特定して記憶を読み込み、前回の続きから再開する ----
+  async init () {
+    const bot = this.bot
+    // ワールドのスポーン地点が届くのを少し待つ（ワールドの識別に使う）
+    for (let i = 0; i < 20 && !bot.spawnPoint; i++) await sleep(250)
+    const worldId = Memory.makeWorldId(this.config.host, bot.spawnPoint)
+    this.memory.load(worldId)
+
+    this.base = new Base(bot, this.memory)
+    this.plan = buildPlan(this)
+    this.routine = buildRoutine(this)
+
+    this.announceResume()
+    this.memory.journal('session', 'セッション開始', bot.entity.position)
+
+    // 30秒ごとに今の状態を保存（突然切断されても続きから再開できるように）
+    this.heartbeat = setInterval(() => this.saveSession(), 30000)
+    bot.once('end', () => clearInterval(this.heartbeat))
+
+    await this.loop()
+  }
+
+  saveSession () {
+    if (!this.memory.file) return
+    const p = this.bot.entity?.position
+    this.memory.set('lastSession', {
+      t: Date.now(),
+      step: this.currentStep,
+      pos: p ? roundPos(p) : null
+    })
+  }
+
+  // 前回の記憶を要約してチャットで伝える
+  announceResume () {
+    const mem = this.memory
+    if (mem.isNewWorld) {
+      this.log('はじめてのワールドです。拠点づくりから始めます')
+      return
+    }
+    const last = mem.get('lastSession')
+    const o = this.base.origin
+    const lines = []
+    lines.push(last
+      ? `前回（${ago(last.t)}）は「${last.step || '準備中'}」をしていました。続きから再開します`
+      : '前回の記憶を引き継いで再開します')
+    if (o) {
+      const furniture = [
+        this.base.built ? '完成' : '建設途中',
+        mem.get('chestContents') ? 'チェストあり' : null
+      ].filter(Boolean).join('・')
+      lines.push(`拠点は (${o.x}, ${o.y}, ${o.z}) にあります（${furniture}）`)
+    }
+    const mine = mem.get('mine')
+    if (mine) lines.push(`採掘用の階段は高さ ${mine.y} まで掘ってあります`)
+    const diamonds = mem.get('diamondsTotal', 0)
+    if (diamonds) lines.push(`これまでに集めたダイヤモンドは ${diamonds} 個です`)
+    for (const l of lines) this.log(l)
+  }
+
+  onDeath () {
+    const p = this.bot.entity.position
+    this.log(`やられてしまった…（${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)}）`)
+    this.memory.set('lastDeath', { t: Date.now(), pos: roundPos(p), recovered: false })
+    this.memory.journal('death', 'やられた', p)
   }
 
   // ---- パス探索の設定 ----
@@ -53,7 +119,7 @@ class Agent {
     // 完成した拠点の壁・床・屋根をパス探索で掘らない
     if (Array.isArray(m.exclusionAreasBreak)) {
       m.exclusionAreasBreak.push(block =>
-        this.base.built && this.base.isProtected(block.position) ? 100 : 0)
+        this.base?.built && this.base.isProtected(block.position) ? 100 : 0)
     }
     bot.pathfinder.setMovements(m)
     // プラグインが独自の設定で上書きしないよう、同じ設定を渡す
@@ -95,6 +161,8 @@ class Agent {
     if (this.currentStep !== step.name) {
       this.currentStep = step.name
       this.log(`▶ ${step.name}`)
+      this.memory.journal('step', `開始: ${step.name}`, this.bot.entity.position)
+      this.saveSession()
     }
     let failures = 0
     while (this.running) {
@@ -102,6 +170,7 @@ class Agent {
       const startedAt = Date.now()
       try {
         await step.run()
+        if (!step.repeat) this.memory.journal('done', `完了: ${step.name}`)
         return true
       } catch (e) {
         if (this.interruptedSince(startedAt)) {
@@ -110,6 +179,7 @@ class Agent {
         failures++
         this.log(`⚠ ${step.name} に失敗 (${failures}/3): ${e.message}`)
         if (failures >= 3) {
+          this.memory.journal('fail', `${step.name}: ${e.message}`, this.bot.entity.position)
           this.setCooldown(step.name, 60 * 1000)
           return false
         }
@@ -124,6 +194,7 @@ class Agent {
     await this.base.enter()
     await goToBlock(bot, this.base.homeSpot)
     const result = await sleepInBed(bot, bot.blockAt(this.base.bedFoot))
+    if (result === 'slept') this.memory.journal('sleep', 'ベッドで寝た')
     if (result === 'monsters') {
       if (!this.cooldownActive('monsterMsg')) {
         this.log('近くに敵がいて眠れません。拠点の中で待ちます')
@@ -141,11 +212,11 @@ class Agent {
       await eatIfHungry(this.bot, this.config.eatBelowFood)
 
       if (isNight(this.bot) && this.base.hasBed()) {
-        await this.runStep({ name: '夜になったので拠点に戻って寝る', run: () => this.sleepRoutine() })
+        await this.runStep({ name: '夜になったので拠点に戻って寝る', repeat: true, run: () => this.sleepRoutine() })
       } else if (freeSlots(this.bot) < 4 && this.base.hasChest() &&
                  this.base.needsDeposit() && !this.cooldownActive('deposit')) {
         this.setCooldown('deposit', 2 * 60 * 1000) // チェスト満杯で無限ループしないように
-        await this.runStep({ name: '持ち物がいっぱいなのでチェストに格納', run: () => this.base.deposit() })
+        await this.runStep({ name: '持ち物がいっぱいなのでチェストに格納', repeat: true, run: () => this.base.deposit() })
       } else {
         const step = this.plan.find(s => !s.done() && !this.cooldownActive(s.name))
         await this.runStep(step || this.routine)
@@ -160,6 +231,7 @@ class Agent {
     bot.on('chat', async (username, message) => {
       if (username === bot.username) return
       const cmd = message.trim()
+      if (!this.base) return // 起動処理の途中
       if (cmd === '!status') {
         const p = bot.entity.position.floored()
         const o = this.base.origin
@@ -167,6 +239,17 @@ class Agent {
         this.say(`作業: ${this.currentStep || 'なし'} / 拠点: ${o ? `(${o.x},${o.y},${o.z})` : '未定'}${this.base.built ? ' 完成' : ''}`)
         this.say(`ベッド:${this.base.hasBed() ? '○' : '×'} チェスト:${this.base.hasChest() ? '○' : '×'} たいまつ:${this.base.hasTorch() ? '○' : '×'} かまど:${this.base.hasFurnace() ? '○' : '×'}`)
         this.say(`ダイヤモンド: 手持ち ${count(bot, 'diamond')} 個 / 累計 ${this.memory.get('diamondsTotal', 0)} 個`)
+      } else if (cmd === '!log') {
+        // 最近の行動の記録
+        const entries = this.memory.recent(6, e => e.type !== 'combat')
+        if (!entries.length) return this.say('まだ記録がありません')
+        for (const e of entries) this.say(`[${ago(e.t)}] ${e.msg}`)
+      } else if (cmd === '!chest') {
+        const c = this.memory.get('chestContents')
+        if (!c) return this.say('チェストの中身はまだ記録していません')
+        const items = Object.entries(c.items).sort((a, b) => b[1] - a[1])
+          .slice(0, 10).map(([n, k]) => `${n}×${k}`).join(', ')
+        this.say(`チェストの中身（${ago(c.t)}時点）: ${items || '空'}`)
       } else if (cmd === '!pause') {
         this.paused = true
         bot.pathfinder.setGoal(null)
