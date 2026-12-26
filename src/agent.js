@@ -4,6 +4,7 @@ const { goals } = require('mineflayer-pathfinder')
 const { Memory, ago, roundPos } = require('./memory')
 const { Base } = require('./base')
 const { Combat } = require('./skills/combat')
+const { Breath, isWater } = require('./skills/water')
 const { eatIfHungry, isNight, sleepInBed } = require('./skills/survival')
 const { goToBlock } = require('./skills/movement')
 const { buildPlan, buildRoutine } = require('./brain')
@@ -18,6 +19,7 @@ class Agent {
     this.memory = new Memory()
     this.base = null // ワールドの記憶を読み込んでから作る
     this.combat = new Combat(bot, config)
+    this.breath = new Breath(bot) // 溺れそうになったら浮上する反射
 
     this.running = true
     this.paused = false
@@ -98,10 +100,21 @@ class Agent {
   }
 
   onDeath () {
-    const p = this.bot.entity.position
-    this.log(`やられてしまった…（${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)}）`)
-    this.memory.set('lastDeath', { t: Date.now(), pos: roundPos(p), recovered: false })
-    this.memory.journal('death', 'やられた', p)
+    const bot = this.bot
+    const p = bot.entity.position
+    // 死因を推定：水中で酸素切れ → 溺死、溶岩の中 → 溶岩
+    const here = bot.blockAt(p.floored())
+    const head = bot.blockAt(p.offset(0, 1.6, 0).floored())
+    let cause = 'other'
+    if (here?.name === 'lava' || head?.name === 'lava') cause = 'lava'
+    else if (bot.oxygenLevel === 0 || isWater(head)) cause = 'drown'
+    const label = { lava: '溶岩', drown: '溺死', other: '' }[cause]
+
+    this.log(`やられてしまった…${label ? `（${label}）` : ''}（${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)}）`)
+    // 溺死・溶岩なら、その場所は危険地帯として覚え、拾いにも戻らない
+    if (cause !== 'other') this.addDangerZone(p, cause)
+    this.memory.set('lastDeath', { t: Date.now(), pos: roundPos(p), cause, recovered: cause !== 'other' })
+    this.memory.journal('death', `やられた${label ? `（${label}）` : ''}`, p)
   }
 
   // ---- パス探索の設定 ----
@@ -147,11 +160,26 @@ class Agent {
 
   // ---- 割り込み制御 ----
   async waitUntilSafe () {
-    while (this.combat.active || this.paused) await sleep(250)
+    while (this.combat.active || this.breath.active || this.paused) await sleep(250)
+  }
+
+  // 溺れた・溶岩で死んだ場所の近く（半径8）か。そこの資源は狙わない
+  isDangerZone (pos) {
+    const zones = this.memory.get('dangerZones', [])
+    return zones.some(z => Math.hypot(z.x - pos.x, z.y - pos.y, z.z - pos.z) <= 8)
+  }
+
+  addDangerZone (pos, reason) {
+    const zones = this.memory.get('dangerZones', [])
+    zones.push({ ...roundPos(pos), reason, t: Date.now() })
+    this.memory.set('dangerZones', zones.slice(-30))
   }
 
   // t 以降に戦闘が始まったか（作業が戦闘で中断されたかの判定）
-  interruptedSince (t) { return this.combat.active || this.lastCombatStart >= t }
+  interruptedSince (t) {
+    return this.combat.active || this.breath.active ||
+      this.lastCombatStart >= t || this.breath.lastStart >= t
+  }
 
   setCooldown (key, ms) { this.cooldowns[key] = Date.now() + ms }
   cooldownActive (key) { return (this.cooldowns[key] || 0) > Date.now() }

@@ -2,6 +2,24 @@
 const { count, isLog, isFood, withTimeout, sleep } = require('../util')
 const { goNear, explore } = require('./movement')
 const { equipBestWeapon } = require('./combat')
+const { isWet, isExposed } = require('./water')
+
+/**
+ * 掘る候補の優先順位をつける。
+ *  - 水に接しているブロックは候補から外す（水中の採掘は溺れる原因になる）
+ *  - 以前溺れた・溶岩で死んだ場所の近くも外す
+ *  - 空気に触れている（地表や洞窟の壁）ブロックを優先し、埋まっているものは後回し
+ */
+function rankCandidates (bot, positions) {
+  const me = bot.entity.position
+  return positions
+    .filter(p => !bot.agent?.base?.isProtected(p))
+    .filter(p => !bot.agent?.isDangerZone(p))
+    .filter(p => !isWet(bot, p))
+    .map(p => ({ p, score: p.distanceTo(me) + (isExposed(bot, p) ? 0 : 12) + Math.max(0, me.y - p.y - 4) * 0.5 }))
+    .sort((a, b) => a.score - b.score)
+    .map(c => c.p)
+}
 
 /**
  * 指定ブロックを掘って、目的のアイテムが targetCount 個になるまで集める。
@@ -22,8 +40,7 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
   let failures = 0
   while (count(bot, itemMatch) < targetCount) {
     if (shouldStop()) return false
-    const positions = bot.findBlocks({ matching: ids, maxDistance, count: 64 })
-      .filter(p => !bot.agent?.base?.isProtected(p))
+    const positions = rankCandidates(bot, bot.findBlocks({ matching: ids, maxDistance, count: 128 }))
       .slice(0, batch)
 
     if (positions.length === 0) {
@@ -38,6 +55,7 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
       const block = bot.blockAt(pos)
       if (!block || !ids.includes(block.type)) continue
       if (bot.agent) await bot.agent.waitUntilSafe()
+      if (isWet(bot, pos)) continue // 待っている間に水が流れ込んだ
       try {
         await withTimeout(
           bot.collectBlock.collect(block, { ignoreNoPath: true }),
@@ -46,7 +64,7 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
         )
         failures = 0
       } catch (e) {
-        if (bot.agent?.combat.active) break // 戦闘で中断 → 失敗に数えない
+        if (bot.agent?.combat.active || bot.agent?.breath.active) break // 戦闘・息継ぎで中断 → 失敗に数えない
         failures++
         bot.agent?.log(`採集失敗 (${label}): ${e.message}`, false)
         if (failures >= 6) throw new Error(`${label} の採集に何度も失敗しました`)

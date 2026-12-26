@@ -27,7 +27,9 @@ function buildPlan (agent) {
       name: 'やられた場所に落とした持ち物を拾いに行く',
       done: () => {
         const d = agent.memory.get('lastDeath')
-        return !d || d.recovered || Date.now() - d.t > 4 * 60 * 1000 ||
+        // 溺死・溶岩の場合は拾いに行かない（同じ死に方を繰り返すため）
+        return !d || d.recovered || d.cause === 'drown' || d.cause === 'lava' ||
+          agent.isDangerZone(d.pos) || Date.now() - d.t > 4 * 60 * 1000 ||
           new Vec3(d.pos.x, d.pos.y, d.pos.z).distanceTo(bot.entity.position) > 200
       },
       run: async () => {
