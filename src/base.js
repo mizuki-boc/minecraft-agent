@@ -12,7 +12,7 @@
 //
 // 床(y-1)・壁(y..y+2)・屋根(y+3) をすべて丸石で埋める。
 const { Vec3 } = require('vec3')
-const { count, findItem, isBuildBlock, isFood, hasTool, sleep } = require('./util')
+const { count, findItem, isBuildBlock, isFood, hasTool, sleep, withTimeout } = require('./util')
 const { goToBlock } = require('./skills/movement')
 const { placeAt, digAt, isAir, isSolid, isLiquid } = require('./skills/build')
 const { mineCobblestone } = require('./skills/gather')
@@ -306,7 +306,7 @@ class Base {
     const bot = this.bot
     await this.enter()
     await goToBlock(bot, this.homeSpot)
-    const chest = await bot.openContainer(bot.blockAt(this.chestPos))
+    const chest = await withTimeout(bot.openContainer(bot.blockAt(this.chestPos)), 15000, 'チェストを開く')
     const stored = []
     try {
       const names = [...new Set(bot.inventory.items().map(i => i.name))]

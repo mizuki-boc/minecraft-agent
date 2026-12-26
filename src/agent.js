@@ -5,6 +5,7 @@ const { Memory, ago, roundPos } = require('./memory')
 const { Base } = require('./base')
 const { Combat } = require('./skills/combat')
 const { Breath, isWater } = require('./skills/water')
+const { unstuck } = require('./skills/unstuck')
 const { eatIfHungry, isNight, sleepInBed } = require('./skills/survival')
 const { goToBlock } = require('./skills/movement')
 const { buildPlan, buildRoutine } = require('./brain')
@@ -27,6 +28,11 @@ class Agent {
     this.currentStep = null
     this.lastCombatStart = 0
     this.chatQueue = []
+    this.abortReason = null // セットされると、実行中の作業は次の確認地点で中断する
+    this.failCounts = {} // ステップごとの連続失敗回数（再挑戦までの待ち時間を延ばす）
+    this.stationaryUntil = 0 // かまど待ちなど、動かなくても正常な時間
+    this.recovering = false
+    this.stuckLevel = 0
 
     this.combat.on('start', (target, mode) => {
       this.lastCombatStart = Date.now()
@@ -58,7 +64,11 @@ class Agent {
 
     // 30秒ごとに今の状態を保存（突然切断されても続きから再開できるように）
     this.heartbeat = setInterval(() => this.saveSession(), 30000)
-    bot.once('end', () => clearInterval(this.heartbeat))
+    // 2秒ごとにスタックしていないか確認
+    this.anchor = bot.entity.position.clone()
+    this.anchorT = Date.now()
+    this.watch = setInterval(() => this.checkStuck(), 2000)
+    bot.once('end', () => { clearInterval(this.heartbeat); clearInterval(this.watch) })
 
     await this.loop()
   }
@@ -161,7 +171,104 @@ class Agent {
 
   // ---- 割り込み制御 ----
   async waitUntilSafe () {
-    while (this.combat.active || this.breath.active || this.paused) await sleep(250)
+    this.checkAbort()
+    while (this.combat.active || this.breath.active || this.paused || this.recovering) await sleep(250)
+    this.checkAbort()
+  }
+
+  checkAbort () {
+    if (this.abortReason) throw new Error(`中断: ${this.abortReason}`)
+  }
+
+  // 実行中の作業を止める。作業は次の確認地点（移動・採掘の前など）で例外を出して終わる
+  abortCurrent (reason) {
+    const bot = this.bot
+    this.abortReason = reason
+    bot.pathfinder.setGoal(null)
+    try { bot.collectBlock.cancelTask?.() } catch (_) {}
+    try { bot.stopDigging() } catch (_) {}
+    try { if (bot.currentWindow) bot.closeWindow(bot.currentWindow) } catch (_) {}
+    // 45秒たっても作業が終わらない（応答のない処理で固まっている）→ 再接続
+    const token = Symbol('abort')
+    this.abortToken = token
+    setTimeout(() => {
+      if (this.running && this.abortToken === token && this.abortReason) {
+        this.log('作業が止まらないので、再接続してやり直します')
+        this.reconnect('abort-timeout')
+      }
+    }, 45000)
+  }
+
+  reconnect (why) {
+    this.memory.journal('reconnect', `再接続（${why}）`, this.bot.entity.position)
+    this.saveSession()
+    this.running = false
+    try { this.bot.quit(why) } catch (_) {}
+  }
+
+  // 動かなくても正常な時間を宣言する（かまど待ち・拠点での待機など）
+  holdStill (ms) { this.stationaryUntil = Math.max(this.stationaryUntil, Date.now() + ms) }
+
+  // ---- スタック検知 ----
+  checkStuck () {
+    if (!this.running || this.recovering) return
+    const bot = this.bot
+    const p = bot.entity.position
+    const now = Date.now()
+    if (p.distanceTo(this.anchor) > 1.5) {
+      this.anchor = p.clone()
+      this.anchorT = now
+      this.stuckLevel = 0
+      return
+    }
+    // 動かないのが正常な状態
+    const fighting = this.combat.active && this.combat.mode === 'fight'
+    if (this.paused || bot.isSleeping || this.breath.active || fighting || now < this.stationaryUntil) {
+      this.anchorT = now
+      return
+    }
+    const idle = now - this.anchorT
+    const moving = bot.pathfinder.isMoving()
+    const digging = !!bot.targetDigBlock
+    const stuck =
+      (moving && idle > 15000) || // 移動しようとしているのに進まない
+      (digging && idle > 90000) || // 掘り終わらない
+      (!moving && !digging && this.currentStep && idle > 120000) // 何もせず固まっている
+    if (stuck) this.handleStuck(idle)
+  }
+
+  async handleStuck (idle) {
+    this.recovering = true
+    this.stuckLevel++
+    const level = this.stuckLevel
+    const p = this.bot.entity.position
+    this.log(`スタックしたようです（${Math.round(idle / 1000)}秒進んでいない）→ 脱出を試みます（段階${level}）`)
+    this.memory.journal('stuck', `スタック（段階${level}）: ${this.currentStep || '待機中'}`, p)
+    try {
+      if (level >= 4) {
+        this.log('どうしても抜け出せないので、再接続してやり直します')
+        this.reconnect('stuck')
+        return
+      }
+      if (level >= 3) this.abortCurrent('スタックから抜け出せない') // 今の作業はあきらめる
+      await unstuck(this.bot, level)
+    } catch (e) {
+      console.log('脱出処理のエラー:', e.message)
+    } finally {
+      this.recovering = false
+      this.anchor = this.bot.entity.position.clone()
+      this.anchorT = Date.now()
+    }
+  }
+
+  // 失敗が続くステップほど、再挑戦までの待ち時間を延ばす（1分 → 2分 → 4分 … 最大15分）
+  penalize (step, why) {
+    const n = (this.failCounts[step.name] || 0) + 1
+    this.failCounts[step.name] = n
+    const ms = Math.min(15 * 60 * 1000, 60 * 1000 * 2 ** (n - 1))
+    this.setCooldown(step.name, ms)
+    this.memory.journal('fail', `${step.name}: ${why}`, this.bot.entity.position)
+    this.log(`「${step.name}」は ${Math.round(ms / 60000)} 分後にもう一度試します`)
   }
 
   // 溺れた・溶岩で死んだ場所の近く（半径8）か。そこの資源は狙わない
@@ -195,24 +302,37 @@ class Agent {
     }
     let failures = 0
     while (this.running) {
+      this.abortReason = null
       await this.waitUntilSafe()
       const startedAt = Date.now()
+      // 1つのステップに時間をかけすぎたら中断する
+      const limit = step.timeoutMs || 20 * 60 * 1000
+      const timer = setTimeout(() => this.abortCurrent('時間がかかりすぎた'), limit)
       try {
         await step.run()
         if (!step.repeat) this.memory.journal('done', `完了: ${step.name}`)
+        this.failCounts[step.name] = 0
         return true
       } catch (e) {
+        if (this.abortReason) {
+          this.log(`⏹ ${step.name} を中断しました（${this.abortReason}）`)
+          this.penalize(step, this.abortReason)
+          return false
+        }
         if (this.interruptedSince(startedAt)) {
-          continue // 戦闘による中断 → 戦闘後に再開
+          continue // 戦闘・息継ぎによる中断 → 終わったら再開
         }
         failures++
         this.log(`⚠ ${step.name} に失敗 (${failures}/3): ${e.message}`)
         if (failures >= 3) {
-          this.memory.journal('fail', `${step.name}: ${e.message}`, this.bot.entity.position)
-          this.setCooldown(step.name, 60 * 1000)
+          this.penalize(step, e.message)
           return false
         }
         await sleep(2000)
+      } finally {
+        clearTimeout(timer)
+        this.abortReason = null
+        this.abortToken = null
       }
     }
     return false
@@ -229,6 +349,7 @@ class Agent {
         this.log('近くに敵がいて眠れません。拠点の中で待ちます')
         this.setCooldown('monsterMsg', 60 * 1000)
       }
+      this.holdStill(8000)
       await sleep(5000)
     }
   }
@@ -250,7 +371,15 @@ class Agent {
         await this.runStep({ name: '持ち物がいっぱいなのでチェストに格納', repeat: true, run: () => this.base.deposit() })
       } else {
         const step = this.plan.find(s => !s.done() && !this.cooldownActive(s.name))
-        await this.runStep(step || this.routine)
+        if (step) {
+          await this.runStep(step)
+        } else if (this.cooldownActive(this.routine.name)) {
+          // やれることがない（すべて再挑戦待ち）→ その場で待つ
+          this.holdStill(8000)
+          await sleep(5000)
+        } else {
+          await this.runStep(this.routine)
+        }
       }
       await sleep(200)
     }

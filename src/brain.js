@@ -216,10 +216,12 @@ function buildRoutine (agent) {
   return {
     name: 'ダイヤモンド採掘の遠征',
     repeat: true,
+    timeoutMs: (config.tripMinutes + 20) * 60 * 1000, // 遠征＋準備＋帰り道
     run: async () => {
       // ダイヤモンドは鉄のツルハシ以上でないと回収できない
       if (!hasTool(bot, 'pickaxe', 'iron')) {
         agent.log('鉄のツルハシがまだないので、少し待ってから準備をやり直します', false)
+        agent.holdStill(25000)
         await sleep(20000)
         return
       }

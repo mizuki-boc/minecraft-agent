@@ -1,5 +1,5 @@
 // クラフト系スキル
-const { count, findItem, isLog, isPlanks, has, sleep } = require('../util')
+const { count, findItem, isLog, isPlanks, has, sleep, withTimeout } = require('../util')
 const { gatherLogs, pickupItems } = require('./gather')
 const { placeNearby, digAt, reach } = require('./build')
 const { goNear } = require('./movement')
@@ -111,7 +111,8 @@ async function smelt (bot, furnaceBlock, inputName, n) {
     fuelCount = Math.min(count(bot, fuel), Math.ceil(n / 1.5))
   }
 
-  const furnace = await bot.openFurnace(furnaceBlock)
+  const furnace = await withTimeout(bot.openFurnace(furnaceBlock), 15000, 'かまどを開く')
+  bot.agent?.holdStill(n * 10500 + 20000) // 焼き上がるまで動かなくても正常
   let got = 0
   try {
     if (furnace.outputItem()) await furnace.takeOutput() // 前回の焼き残し
