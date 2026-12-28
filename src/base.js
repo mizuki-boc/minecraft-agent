@@ -551,9 +551,43 @@ class Base {
   // 拠点のかまどで焼く
   async smelt (inputName, n) {
     if (!this.hasFurnace()) throw new Error('拠点にかまどがありません')
-    await this.enter()
-    await goToBlock(this.bot, this.homeSpot)
+    await this.approach(this.furnacePos)
     return smelt(this.bot, this.bot.blockAt(this.furnacePos), inputName, n)
+  }
+
+  // ---- 家具を使う前の移動 ----
+  // 家具（ベッド・チェスト・かまど・作業台）に手が届く、拠点内の立てるマスを選ぶ。
+  // 家具のすぐ隣（上下左右）を優先し、なければ一番近いマス
+  useSpot (target) {
+    const bot = this.bot
+    const spots = []
+    for (let dx = -IN; dx <= IN; dx++) {
+      for (let dz = -IN; dz <= IN; dz++) {
+        const p = this.at(dx, 0, dz)
+        if (this.isProtected(p)) continue // 家具のマス
+        const feet = bot.blockAt(p)
+        const head = bot.blockAt(p.offset(0, 1, 0))
+        if (isSolid(feet) || isSolid(head)) continue
+        const d = Math.abs(p.x - target.x) + Math.abs(p.z - target.z) // 横方向のマス数
+        spots.push({ p, d })
+      }
+    }
+    spots.sort((a, b) => a.d - b.d)
+    return spots[0]?.p || this.homeSpot
+  }
+
+  /**
+   * 家具を使えるところまで近づく。腕のリーチ（約4.5ブロック）と、
+   * ベッドの「近くにいないと眠れない」制限（約3ブロック）を考えて、すぐ隣まで行く。
+   * maxReach より近ければ動かない。
+   */
+  async approach (target, maxReach = 2.5) {
+    const bot = this.bot
+    await this.enter()
+    const center = target.offset(0.5, 0.5, 0.5)
+    const eye = bot.entity.position.offset(0, 1.62, 0)
+    if (eye.distanceTo(center) <= maxReach + 1) return
+    await goToBlock(bot, this.useSpot(target), 30000)
   }
 
   // ---- 取り出し ----
@@ -572,8 +606,7 @@ class Base {
     if (!this.hasChest() || n <= 0 || this.chestCount(match) <= 0) return 0
     const m = typeof match === 'function' ? match : (x) => x === match
     const bot = this.bot
-    await this.enter()
-    await goToBlock(bot, this.homeSpot)
+    await this.approach(this.chestPos)
     const chest = await withTimeout(bot.openContainer(bot.blockAt(this.chestPos)), 15000, 'チェストを開く')
     let taken = 0
     const names = []
@@ -615,8 +648,7 @@ class Base {
   async deposit () {
     if (!this.hasChest() || !this.needsDeposit()) return
     const bot = this.bot
-    await this.enter()
-    await goToBlock(bot, this.homeSpot)
+    await this.approach(this.chestPos)
     const chest = await withTimeout(bot.openContainer(bot.blockAt(this.chestPos)), 15000, 'チェストを開く')
     const stored = []
     try {

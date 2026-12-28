@@ -468,9 +468,14 @@ class Agent {
 
   async sleepRoutine () {
     const bot = this.bot
-    await this.base.enter()
-    await goToBlock(bot, this.base.homeSpot)
-    const result = await sleepInBed(bot, bot.blockAt(this.base.bedFoot))
+    // ベッドは近く（約3ブロック以内）にいないと使えないので、すぐ隣まで行ってから寝る
+    await this.base.approach(this.base.bedFoot, 1.5)
+    let result = await sleepInBed(bot, bot.blockAt(this.base.bedFoot))
+    if (result === 'far') {
+      // まだ遠いと言われた → 頭側の隣に移ってもう一度
+      await goToBlock(bot, this.base.useSpot(this.base.bedHead), 15000)
+      result = await sleepInBed(bot, bot.blockAt(this.base.bedHead))
+    }
     if (result === 'slept') this.memory.journal('sleep', 'ベッドで寝た')
     if (result === 'monsters') {
       if (!this.cooldownActive('monsterMsg')) {

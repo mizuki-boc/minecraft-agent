@@ -34,14 +34,21 @@ function isNight (bot) {
 
 /**
  * ベッドで眠り、朝まで待つ。
- * 戻り値: 'slept' | 'monsters' | 'day' | 'error'
+ * 戻り値: 'slept' | 'monsters' | 'day' | 'far' | 'error'
  */
 async function sleepInBed (bot, bedBlock) {
+  // ベッドまで遠すぎると眠れない（サーバーは約3ブロック以内を求める）
+  if (bedBlock) {
+    const b = bedBlock.position.offset(0.5, 0.5, 0.5)
+    const p = bot.entity.position
+    if (Math.abs(p.x - b.x) > 2.5 || Math.abs(p.z - b.z) > 2.5 || Math.abs(p.y - b.y) > 2) return 'far'
+  }
   try {
     await bot.sleep(bedBlock)
   } catch (e) {
     const msg = e.message || ''
     if (/monster/i.test(msg)) return 'monsters'
+    if (/far|too far|遠/i.test(msg)) return 'far'
     if (/night|day|thunder/i.test(msg)) return 'day'
     bot.agent?.log(`眠れませんでした: ${msg}`, false)
     return 'error'
