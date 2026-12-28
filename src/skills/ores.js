@@ -6,6 +6,7 @@
 const { hasTool, withTimeout, sleep } = require('../util')
 const { isWet } = require('./water')
 const { lineOfSight, exposedLight } = require('./vision')
+const { lavaNear } = require('./hazards')
 
 // value: 優先度（高いほど先に掘る） / tier: 必要なツルハシ
 const ORES = [
@@ -19,25 +20,27 @@ const ORES = [
   { name: '石炭', blocks: ['coal_ore', 'deepslate_coal_ore'], tier: 'wooden', value: 3 }
 ]
 
-const MAX_BLOCKS_PER_DETOUR = 12
+const MAX_BLOCKS_PER_DETOUR = 24
 const DETOUR_TIMEOUT = 90 * 1000
 const THROTTLE = 4000
 
-// 今のツルハシで掘れる鉱石の { id → 情報 } を作る
-function mineableOres (bot, excludeIds = []) {
+// 今のツルハシで掘れる鉱石の { id → 情報 } を作る（onlyIds があればその鉱石だけ）
+function mineableOres (bot, excludeIds = [], onlyIds = null) {
   const map = new Map()
   for (const ore of ORES) {
     if (!hasTool(bot, 'pickaxe', ore.tier)) continue
     for (const b of ore.blocks) {
       const id = bot.registry.blocksByName[b]?.id
-      if (id !== undefined && !excludeIds.includes(id)) map.set(id, ore)
+      if (id === undefined || excludeIds.includes(id)) continue
+      if (onlyIds && !onlyIds.includes(id)) continue
+      map.set(id, ore)
     }
   }
   return map
 }
 
 function allowed (bot, p) {
-  return !bot.agent?.base?.isNearBase(p) && !bot.agent?.isDangerZone(p) && !isWet(bot, p)
+  return !bot.agent?.base?.isNearBase(p) && !bot.agent?.isDangerZone(p) && !isWet(bot, p) && !lavaNear(bot, p, 2)
 }
 
 // 見えているか（空気に触れていて、視線が通り、暗すぎない。すぐ近くなら暗くてもよい）
@@ -57,16 +60,21 @@ let lastRun = 0
  * @param radius     探す範囲
  * @param excludeIds 本来の作業で集めているブロック（二重に掘らない）
  */
-async function grabValuables (bot, { radius = 16, excludeIds = [], force = false } = {}) {
+async function grabValuables (bot, {
+  radius = 16, excludeIds = [], onlyIds = null, force = false,
+  nearUnseen = 0, // この距離以内なら、見えていなくても掘る（掘っている鉱脈の続き）
+  quiet = false
+} = {}) {
   const agent = bot.agent
   if (!force && Date.now() - lastRun < THROTTLE) return 0
   lastRun = Date.now()
-  if (agent && (agent.combat.active || agent.breath?.active || agent.paused)) return 0
+  if (agent && (agent.combat.active || agent.breath?.active || agent.heat?.active || agent.paused)) return 0
 
-  const ores = mineableOres(bot, excludeIds)
+  const ores = mineableOres(bot, excludeIds, onlyIds)
   if (!ores.size) return 0
+  const me0 = bot.entity.position
   const found = bot.findBlocks({ matching: [...ores.keys()], maxDistance: radius, count: 64 })
-    .filter(p => allowed(bot, p) && seen(bot, p))
+    .filter(p => allowed(bot, p) && (p.distanceTo(me0) <= nearUnseen || seen(bot, p)))
   if (!found.length) return 0
 
   const me = bot.entity.position
@@ -76,7 +84,7 @@ async function grabValuables (bot, { radius = 16, excludeIds = [], force = false
     return vb - va || a.distanceTo(me) - b.distanceTo(me)
   })
   const first = ores.get(bot.blockAt(found[0]).type)
-  agent?.log(`${first.name}を見つけたので、ついでに掘ります`)
+  if (!quiet) agent?.log(`${first.name}を見つけたので、ついでに掘ります`)
 
   // 最初の鉱石から始めて、同じ鉱脈（隣り合った鉱石）をたどる
   const queue = [found[0]]
@@ -105,11 +113,29 @@ async function grabValuables (bot, { radius = 16, excludeIds = [], force = false
     queue.push(...vein)
     await sleep(100)
   }
-  if (mined) {
+  if (mined && !quiet) {
     agent?.log(`${first.name}などを ${mined} 個掘りました（拠点に戻ったらチェストにしまいます）`)
     agent?.memory.journal('ore', `ついで掘り: ${first.name}など ${mined}個`, bot.entity.position)
   }
   return mined
 }
 
-module.exports = { grabValuables, ORES }
+/**
+ * 必要な数がそろったあとで、近くに残っている同じ鉱石を取り残しなく回収する。
+ * 見えている物（半径16）と、見えていなくても すぐ近く（半径6：掘っていた鉱脈の続き）の物。
+ */
+async function sweepRemaining (bot, ids, label) {
+  let total = 0
+  for (let round = 0; round < 6; round++) {
+    const n = await grabValuables(bot, { onlyIds: ids, radius: 16, nearUnseen: 6, force: true, quiet: true })
+    total += n
+    if (n === 0) break
+  }
+  if (total) {
+    bot.agent?.log(`近くに残っていた${label}も ${total} 個回収しました（余りはチェストにしまいます）`)
+    bot.agent?.memory.journal('ore', `取り残しの回収: ${label} ${total}個`, bot.entity.position)
+  }
+  return total
+}
+
+module.exports = { grabValuables, sweepRemaining, ORES }

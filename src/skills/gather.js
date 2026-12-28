@@ -4,12 +4,14 @@ const { goNear, explore } = require('./movement')
 const { equipBestWeapon } = require('./combat')
 const { isWet, isExposed } = require('./water')
 const { lookAround } = require('./vision')
-const { grabValuables } = require('./ores')
+const { grabValuables, sweepRemaining } = require('./ores')
+const { lavaNear } = require('./hazards')
 
 // 狙ってよい場所か（拠点・危険地帯・水辺は除く）
 // （拠点のまわり2ブロックと真下の地面は、拠点を支えているので掘らない）
+// （溶岩から2ブロック以内の鉱石も狙わない：掘ると流れ込む・近づくと落ちる危険がある）
 const allowed = (bot) => (p) =>
-  !bot.agent?.base?.isNearBase(p) && !bot.agent?.isDangerZone(p) && !isWet(bot, p)
+  !bot.agent?.base?.isNearBase(p) && !bot.agent?.isDangerZone(p) && !isWet(bot, p) && !lavaNear(bot, p, 2)
 
 /**
  * 掘る候補の優先順位をつける。
@@ -126,7 +128,7 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
         await afterEach()
         await grabValuables(bot, { excludeIds: ids }) // 途中で価値の高い鉱石が見えたら掘る
       } catch (e) {
-        if (bot.agent?.combat.active || bot.agent?.breath.active) break // 戦闘・息継ぎで中断 → 失敗に数えない
+        if (bot.agent?.combat.active || bot.agent?.breath.active || bot.agent?.heat?.active) break // 反射で中断 → 失敗に数えない
         failures++
         bot.agent?.log(`採集失敗 (${label}): ${e.message}`, false)
         if (failures >= 6) throw new Error(`${label} の採集に何度も失敗しました`)
@@ -134,6 +136,12 @@ async function collectUntil (bot, blockNames, itemMatch, targetCount, opts = {})
     }
   }
   bot.agent?.log(`${label}: ${count(bot, itemMatch)} 個そろいました`)
+  // 鉱石なら、必要数がそろっても近くに残っている分をすべて回収する
+  if (blockNames.some(n => n.endsWith('_ore')) && !shouldStop()) {
+    try { await sweepRemaining(bot, ids, label) } catch (e) {
+      if (bot.agent?.combat.active) throw e
+    }
+  }
   return true
 }
 

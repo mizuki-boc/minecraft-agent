@@ -108,10 +108,16 @@ async function pillarDown (bot, placed) {
   }
 }
 
+// 隣（上下左右前後）に溶岩があるか。掘ると流れ込んでくる
+function lavaTouching (bot, pos) {
+  return FACES.some(f => bot.blockAt(pos.plus(f))?.name === 'lava')
+}
+
 // ブロックを壊す（手の届く所まで近づき、適切な道具に持ち替えてから）
 async function digAt (bot, pos) {
   const block = bot.blockAt(pos)
   if (isAir(block) || isLiquid(block)) return
+  if (lavaTouching(bot, pos)) throw new Error(`(${pos.x}, ${pos.y}, ${pos.z}) は溶岩に接しているので掘りません`)
   const pillar = await ensureReach(bot, pos)
   try {
     const fresh = bot.blockAt(pos)

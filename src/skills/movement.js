@@ -63,11 +63,13 @@ function chooseExploreTarget (bot, distance, history) {
     let score = 0
     let lastLand = null
     let waterRun = 0
+    let blocked = false
     for (let d = 8; d <= distance; d += 8) {
       const x = Math.floor(p.x + Math.cos(angle) * d)
       const z = Math.floor(p.z + Math.sin(angle) * d)
       const b = surfaceBlock(bot, x, z)
       if (!b) continue // 未読み込み：評価しない
+      if (b.name === 'lava' || b.name === 'magma_block') { blocked = true; break } // 溶岩の方へは行かない
       if (isWaterSurface(b)) {
         waterRun++
         score -= 2 + waterRun // 水が続くほど大きく減点（海）
@@ -77,7 +79,7 @@ function chooseExploreTarget (bot, distance, history) {
         else break // 広い水域の向こうには行かない
       }
     }
-    if (!lastLand) continue
+    if (blocked || !lastLand) continue
     // 最近の探索先の近くは減点
     for (const h of history) {
       const dist = Math.hypot(h.x - lastLand.x, h.z - lastLand.z)

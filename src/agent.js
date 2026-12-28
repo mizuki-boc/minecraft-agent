@@ -6,6 +6,7 @@ const { Base } = require('./base')
 const { Combat } = require('./skills/combat')
 const { Breath, isWater } = require('./skills/water')
 const { unstuck } = require('./skills/unstuck')
+const { Heat, lavaNear } = require('./skills/hazards')
 const { lightIfDark } = require('./skills/light')
 const { eatIfHungry, isNight, sleepInBed } = require('./skills/survival')
 const { goToBlock } = require('./skills/movement')
@@ -22,6 +23,7 @@ class Agent {
     this.base = null // ワールドの記憶を読み込んでから作る
     this.combat = new Combat(bot, config)
     this.breath = new Breath(bot) // 溺れそうになったら浮上する反射
+    this.heat = new Heat(bot) // 溶岩・マグマに触れたら離れる反射
 
     this.running = true
     this.paused = false
@@ -200,6 +202,17 @@ class Agent {
     }
     if ('canOpenDoors' in m) m.canOpenDoors = true
     // 完成した拠点の壁・床・屋根をパス探索で掘らない
+    // 溶岩のそばのブロックを掘らない（流れ込んでくる）。マグマブロックの上と溶岩のそばは歩かない
+    m.dontCreateFlow = true
+    if (Array.isArray(m.exclusionAreasStep)) {
+      m.exclusionAreasStep.push(block => {
+        if (block.name === 'magma_block') return 100
+        return lavaNear(bot, block.position.offset(0, 1, 0), 1) ? 60 : 0
+      })
+    }
+    if (Array.isArray(m.exclusionAreasBreak)) {
+      m.exclusionAreasBreak.push(block => lavaNear(bot, block.position, 1) ? 100 : 0)
+    }
     if (Array.isArray(m.exclusionAreasBreak)) {
       m.exclusionAreasBreak.push(block =>
         this.base?.built && this.base.isProtected(block.position) ? 100 : 0)
@@ -231,7 +244,7 @@ class Agent {
   // ---- 割り込み制御 ----
   async waitUntilSafe () {
     this.checkAbort()
-    while (this.combat.active || this.breath.active || this.paused || this.recovering) await sleep(250)
+    while (this.combat.active || this.breath.active || this.heat.active || this.paused || this.recovering) await sleep(250)
     this.checkAbort()
   }
 
@@ -338,7 +351,7 @@ class Agent {
     }
     // 動かないのが正常な状態
     const fighting = this.combat.active && this.combat.mode === 'fight'
-    if (this.paused || bot.isSleeping || this.breath.active || fighting || now < this.stationaryUntil) {
+    if (this.paused || bot.isSleeping || this.breath.active || this.heat.active || fighting || now < this.stationaryUntil) {
       this.anchorT = now
       return
     }
@@ -400,8 +413,8 @@ class Agent {
 
   // t 以降に戦闘が始まったか（作業が戦闘で中断されたかの判定）
   interruptedSince (t) {
-    return this.combat.active || this.breath.active ||
-      this.lastCombatStart >= t || this.breath.lastStart >= t
+    return this.combat.active || this.breath.active || this.heat.active ||
+      this.lastCombatStart >= t || this.breath.lastStart >= t || this.heat.lastStart >= t
   }
 
   setCooldown (key, ms) { this.cooldowns[key] = Date.now() + ms }
